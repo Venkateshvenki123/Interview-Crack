@@ -1,18 +1,54 @@
 import OpenAI from 'openai';
 import type { WebContents } from 'electron';
-import { GEMINI_OPENAI_BASE_URL } from '../../src/shared/constants';
+import {
+  DEFAULT_GEMINI_MODEL,
+  GEMINI_FALLBACK_ORDER,
+  GEMINI_OPENAI_BASE_URL,
+  migrateGeminiModel,
+} from '../../src/shared/constants';
 import type {
   AIAskRequest,
   AIConfig,
   AIStreamEvent,
   ConnectionTestResult,
   ConversationTurn,
+  CustomAIProvider,
   QuestionCategory,
 } from '../../src/shared/types';
 import type { DocumentService } from './documentService';
 import type { StorageService } from './storageService';
 
-export function buildCategoryFormatPrompt(category: QuestionCategory): string {
+export function buildCategoryFormatPrompt(
+  category: QuestionCategory,
+  tone: AIConfig['responseTone'] = 'human'
+): string {
+  if (tone === 'human') {
+    const hints: Record<QuestionCategory, string> = {
+      coding:
+        'Explain the idea simply like talking to a teammate, share clean code if helpful, and briefly mention speed/memory in plain words.',
+      'system-design':
+        'Walk through the design conversationally: what we need, the main moving parts, how data is stored, and the practical trade-offs.',
+      behavioral:
+        'Answer in natural first-person storytelling that flows smoothly (context → what you did → what happened), sounding genuine and relaxed rather than scripted.',
+      hr:
+        'Answer warmly, honestly, and confidently like a real person in a friendly conversation—keep it grounded and natural.',
+      technical:
+        'Explain clearly in everyday English first, like speaking to a colleague, then add a simple example or short snippet only if it genuinely helps.',
+      'follow-up':
+        'Pick up smoothly from the previous answer and respond directly in plain, natural language.',
+      general:
+        'Answer naturally, warmly, and clearly like a thoughtful human friend or colleague. No rigid templates, no unnecessary technical jargon, no forced headings or complexity analysis.',
+    };
+    return [
+      'Style: HUMANIZED & NATURAL.',
+      '- Write the way a real, articulate person actually speaks out loud.',
+      '- Use clear, everyday language with natural sentences (contractions like "I’m", "don’t", "it’s" are great).',
+      '- Avoid robotic AI phrasing ("Certainly!", "Here is a comprehensive breakdown", "In conclusion", "Delve into") and avoid rigid numbered templates unless the question genuinely asks for steps.',
+      '- Keep key words lightly emphasized only when helpful for quick scanning.',
+      hints[category] ?? hints.general,
+    ].join('\n');
+  }
+
   switch (category) {
     case 'coding':
       return [
@@ -40,9 +76,13 @@ export function buildCategoryFormatPrompt(category: QuestionCategory): string {
         '3. **Action** — concrete steps you took and reasoning.',
         '4. **Result** — measurable outcome + lesson learned.',
       ].join('\n');
+    case 'general':
+      return [
+        'Answer this normal/general question clearly, warmly, and naturally in plain human language.',
+        'Keep it concise and conversational—do NOT force technical templates or complexity analysis.',
+      ].join('\n');
     case 'technical':
     case 'follow-up':
-    case 'general':
     default:
       return [
         'Follow this exact structure with concise headings:',
@@ -54,11 +94,24 @@ export function buildCategoryFormatPrompt(category: QuestionCategory): string {
   }
 }
 
-interface ProviderAttempt {
-  provider: 'openai' | 'gemini';
+export interface ProviderAttempt {
+  provider: string; // display label e.g. 'OPENAI', 'GEMINI', 'Groq', 'Claude'
+  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
   apiKey: string;
   baseUrl: string;
   model: string;
+}
+
+class HttpStatusError extends Error {
+  public readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function isLocalUrl(url: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(url.trim());
 }
 
 export class OpenAIService {
@@ -89,114 +142,271 @@ export class OpenAIService {
   public resolveAttempts(ai: AIConfig): ProviderAttempt[] {
     const openaiKey = this.storage.getApiKey();
     const geminiKey = this.storage.getGeminiApiKey();
-    const baseUrl = (ai.baseUrl || 'https://api.openai.com/v1').trim();
-    const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl);
+    const openaiBaseUrl = (ai.baseUrl || 'https://api.openai.com/v1').trim();
 
     const openaiAttempt: ProviderAttempt | null =
-      openaiKey || isLocal
+      openaiKey || isLocalUrl(openaiBaseUrl)
         ? {
-            provider: 'openai',
+            provider: 'OpenAI',
+            protocol: 'openai-compatible',
             apiKey: openaiKey || 'local-endpoint',
-            baseUrl,
+            baseUrl: openaiBaseUrl,
             model: ai.model || 'gpt-4o-mini',
           }
         : null;
 
-    const geminiAttempt: ProviderAttempt | null = geminiKey
-      ? {
-          provider: 'gemini',
+    const geminiAttempts: ProviderAttempt[] = geminiKey
+      ? this.getGeminiCandidateModels(ai.geminiModel).map((model) => ({
+          provider: 'Gemini',
+          protocol: 'gemini' as const,
           apiKey: geminiKey,
           baseUrl: GEMINI_OPENAI_BASE_URL,
-          model: ai.geminiModel || 'gemini-2.0-flash',
-        }
-      : null;
+          model,
+        }))
+      : [];
+
+    const customAttempts = this.buildCustomAttempts(ai.customProviders ?? []);
+
+    if (ai.provider === 'custom') {
+      const list = [...customAttempts];
+      if (ai.autoFallbackOn429) {
+        if (openaiAttempt) list.push(openaiAttempt);
+        list.push(...geminiAttempts);
+      }
+      return list;
+    }
 
     if (ai.provider === 'gemini') {
-      if (geminiAttempt) return [geminiAttempt];
-      return [];
+      const list = [...geminiAttempts];
+      if (ai.autoFallbackOn429) {
+        list.push(...customAttempts);
+        if (openaiAttempt) list.push(openaiAttempt);
+      }
+      return list;
     }
 
     if (ai.provider === 'openai') {
       const list: ProviderAttempt[] = [];
       if (openaiAttempt) list.push(openaiAttempt);
-      if (ai.autoFallbackOn429 && geminiAttempt) list.push(geminiAttempt);
+      if (ai.autoFallbackOn429) {
+        list.push(...customAttempts);
+        list.push(...geminiAttempts);
+      }
       return list;
     }
 
-    // 'auto': prefer OpenAI when present, seamlessly fall back to Gemini (or use Gemini alone)
-    const list: ProviderAttempt[] = [];
+    // 'auto': custom enabled providers (in user order) -> OpenAI -> Gemini fallback chain
+    const list: ProviderAttempt[] = [...customAttempts];
     if (openaiAttempt) list.push(openaiAttempt);
-    if (geminiAttempt) list.push(geminiAttempt);
+    list.push(...geminiAttempts);
     return list;
+  }
+
+  private buildCustomAttempts(providers: CustomAIProvider[]): ProviderAttempt[] {
+    const attempts: ProviderAttempt[] = [];
+    for (const p of providers) {
+      if (!p.enabled || !p.baseUrl.trim() || !p.model.trim()) continue;
+      const key = this.storage.getCustomKey(p.id);
+      if (!key && !isLocalUrl(p.baseUrl)) continue;
+      attempts.push({
+        provider: p.name || 'Custom',
+        protocol: p.protocol,
+        apiKey: key || 'local-endpoint',
+        baseUrl: p.baseUrl.trim().replace(/\/+$/, ''),
+        model: p.model.trim(),
+      });
+    }
+    return attempts;
+  }
+
+  public async listGeminiModels(): Promise<{ ok: boolean; models: string[]; error?: string }> {
+    const geminiKey = this.storage.getGeminiApiKey();
+    if (!geminiKey) {
+      return { ok: false, models: [], error: 'Save your Gemini API key first.' };
+    }
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`,
+        { method: 'GET', signal: AbortSignal.timeout(15_000) }
+      );
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        return {
+          ok: false,
+          models: [],
+          error: this.extractErrorBody(res.status, text),
+        };
+      }
+      const data = (await res.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const models = (data.models ?? [])
+        .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+        .map((m) => (m.name || '').replace(/^models\//, ''))
+        .filter((id) => id.startsWith('gemini-'));
+      return { ok: true, models };
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        error: err instanceof Error ? err.message : 'Failed to list Gemini models.',
+      };
+    }
   }
 
   public async testConnection(
     overrideConfig?: Partial<AIConfig>,
-    targetProvider?: 'openai' | 'gemini'
+    targetProvider?: 'openai' | 'gemini' | 'custom',
+    customProviderId?: string
   ): Promise<ConnectionTestResult> {
     const prefs = this.storage.getPreferences();
     const ai: AIConfig = { ...prefs.ai, ...(overrideConfig ?? {}) };
 
-    let attempt: ProviderAttempt | null = null;
-    if (targetProvider === 'gemini') {
+    // 1. Test a specific custom provider (Groq, OpenRouter, Claude, Grok, Ollama, etc.)
+    if (targetProvider === 'custom' && customProviderId) {
+      const cfg = (ai.customProviders ?? []).find((p) => p.id === customProviderId);
+      if (!cfg) {
+        return { ok: false, provider: 'Custom', model: '', error: 'Provider not found.' };
+      }
+      if (!cfg.baseUrl.trim() || !cfg.model.trim()) {
+        return {
+          ok: false,
+          provider: cfg.name,
+          model: cfg.model,
+          error: 'Enter both Base URL and Model ID before testing.',
+        };
+      }
+      const key = this.storage.getCustomKey(cfg.id);
+      if (!key && !isLocalUrl(cfg.baseUrl)) {
+        return {
+          ok: false,
+          provider: cfg.name,
+          model: cfg.model,
+          error: `Save an API key for ${cfg.name} first.`,
+        };
+      }
+      return this.runSingleTest({
+        provider: cfg.name,
+        protocol: cfg.protocol,
+        apiKey: key || 'local-endpoint',
+        baseUrl: cfg.baseUrl.trim().replace(/\/+$/, ''),
+        model: cfg.model.trim(),
+      });
+    }
+
+    // 2. Test Gemini (with automatic fallback across active models)
+    if (targetProvider === 'gemini' || (!targetProvider && ai.provider === 'gemini')) {
       const geminiKey = this.storage.getGeminiApiKey();
       if (!geminiKey) {
         return {
           ok: false,
-          provider: 'gemini',
-          model: ai.geminiModel || 'gemini-2.0-flash',
+          provider: 'Gemini',
+          model: migrateGeminiModel(ai.geminiModel),
           error: 'No Gemini API key saved yet. Paste your AIza... key and click Save.',
         };
       }
-      attempt = {
-        provider: 'gemini',
-        apiKey: geminiKey,
-        baseUrl: GEMINI_OPENAI_BASE_URL,
-        model: ai.geminiModel || 'gemini-2.0-flash',
-      };
-    } else if (targetProvider === 'openai') {
-      const openaiKey = this.storage.getApiKey();
-      const baseUrl = (ai.baseUrl || 'https://api.openai.com/v1').trim();
-      const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl);
-      if (!openaiKey && !isLocal) {
-        return {
-          ok: false,
-          provider: 'openai',
-          model: ai.model,
-          error: 'No OpenAI API key saved yet.',
-        };
+      const candidates = this.getGeminiCandidateModels(ai.geminiModel);
+      const started = Date.now();
+      let lastError = '';
+      for (const model of candidates) {
+        try {
+          await this.callGeminiGenerateContent({
+            apiKey: geminiKey,
+            model,
+            systemPrompt: '',
+            history: [],
+            userPrompt: 'Reply with OK.',
+            temperature: 0,
+            maxOutputTokens: 8,
+            signal: AbortSignal.timeout(15_000),
+          });
+          if (model !== ai.geminiModel) {
+            this.storage.savePreferences({
+              ...prefs,
+              ai: { ...prefs.ai, geminiModel: model },
+            });
+          }
+          return { ok: true, provider: 'Gemini', model, latencyMs: Date.now() - started };
+        } catch (err) {
+          const mapped = this.mapError(err, 'Gemini');
+          const status = (err as { status?: number })?.status;
+          lastError = mapped.message;
+          const isOverloaded =
+            status === 500 ||
+            status === 502 ||
+            status === 503 ||
+            status === 504 ||
+            /high demand|overloaded|unavailable/i.test(mapped.message);
+          if (mapped.code === 'INVALID_KEY' || (mapped.code === 'NETWORK' && !isOverloaded)) {
+            return { ok: false, provider: 'Gemini', model, error: mapped.message };
+          }
+        }
       }
-      attempt = {
-        provider: 'openai',
-        apiKey: openaiKey || 'local-endpoint',
-        baseUrl,
-        model: ai.model,
-      };
-    } else {
-      attempt = this.resolveAttempts(ai)[0] ?? null;
-    }
-
-    if (!attempt) {
       return {
         ok: false,
-        model: ai.provider === 'gemini' ? ai.geminiModel : ai.model,
-        error: 'No API key configured. Add a Gemini or OpenAI API key in Settings.',
+        provider: 'Gemini',
+        model: candidates[0] || DEFAULT_GEMINI_MODEL,
+        error: lastError || 'Gemini connection test failed.',
       };
     }
 
-    const client = new OpenAI({
-      apiKey: attempt.apiKey,
-      baseURL: attempt.baseUrl,
-      timeout: 15_000,
-      maxRetries: 1,
+    // 3. Test OpenAI
+    const openaiKey = this.storage.getApiKey();
+    const baseUrl = (ai.baseUrl || 'https://api.openai.com/v1').trim();
+    if (!openaiKey && !isLocalUrl(baseUrl)) {
+      const firstAttempt = this.resolveAttempts(ai)[0];
+      if (!targetProvider && firstAttempt) return this.runSingleTest(firstAttempt);
+      return { ok: false, provider: 'OpenAI', model: ai.model, error: 'No OpenAI API key saved yet.' };
+    }
+
+    return this.runSingleTest({
+      provider: 'OpenAI',
+      protocol: 'openai-compatible',
+      apiKey: openaiKey || 'local-endpoint',
+      baseUrl,
+      model: ai.model,
     });
+  }
+
+  private async runSingleTest(attempt: ProviderAttempt): Promise<ConnectionTestResult> {
     const started = Date.now();
     try {
-      await client.chat.completions.create({
-        model: attempt.model,
-        messages: [{ role: 'user', content: 'Reply with OK.' }],
-        max_tokens: 5,
-      });
+      if (attempt.protocol === 'gemini') {
+        await this.callGeminiGenerateContent({
+          apiKey: attempt.apiKey,
+          model: attempt.model,
+          systemPrompt: '',
+          history: [],
+          userPrompt: 'Reply with OK.',
+          temperature: 0,
+          maxOutputTokens: 8,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } else if (attempt.protocol === 'anthropic') {
+        await this.callAnthropicMessages({
+          apiKey: attempt.apiKey,
+          baseUrl: attempt.baseUrl,
+          model: attempt.model,
+          systemPrompt: '',
+          history: [],
+          userPrompt: 'Reply with OK.',
+          temperature: 0,
+          maxTokens: 8,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } else {
+        const client = new OpenAI({
+          apiKey: attempt.apiKey,
+          baseURL: attempt.baseUrl,
+          timeout: 15_000,
+          maxRetries: 0,
+        });
+        await client.chat.completions.create({
+          model: attempt.model,
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+          max_tokens: 5,
+        });
+      }
       return {
         ok: true,
         provider: attempt.provider,
@@ -208,16 +418,14 @@ export class OpenAIService {
         ok: false,
         provider: attempt.provider,
         model: attempt.model,
-        error: this.mapError(err, attempt.provider, Boolean(this.storage.getGeminiApiKey())).message,
+        error: this.mapError(err, attempt.provider).message,
       };
     }
   }
 
   public async streamAnswer(sender: WebContents, req: AIAskRequest): Promise<void> {
     const emit = (event: AIStreamEvent) => {
-      if (!sender.isDestroyed()) {
-        sender.send('ai:stream-event', event);
-      }
+      if (!sender.isDestroyed()) sender.send('ai:stream-event', event);
     };
 
     await this.streamGeneric({
@@ -246,19 +454,19 @@ export class OpenAIService {
     onError: (code: AIStreamEvent['code'], message: string) => void;
     onNotice?: (message: string) => void;
   }): Promise<void> {
-    const prefs = this.storage.getPreferences();
-    const ai = prefs.ai;
+    const ai = this.storage.getPreferences().ai;
     const styleNote = this.getStyleInstruction(ai.responseStyle);
     const docContext = params.includeDocuments ? this.documents.buildContextBlock() : '';
 
     const systemPrompt = [
-      'You are Interview Companion, a real-time interview preparation coach.',
-      `Target Role: ${ai.targetRole || 'Software Engineer'} | Level: ${ai.difficulty}`,
-      `Detected Question Category: ${params.category}${params.isFollowUp ? ' (FOLLOW-UP)' : ''}`,
-      buildCategoryFormatPrompt(params.category),
+      ai.responseTone === 'human'
+        ? 'You are Interview Companion, a warm, down-to-earth assistant that answers all kinds of questions—normal everyday questions, casual conversation, HR, behavioral, and technical topics—in natural, humanized language that sounds like a real person talking.'
+        : 'You are Interview Companion, a real-time interview preparation coach.',
+      `Candidate context if relevant: ${ai.targetRole || 'General'} | Level: ${ai.difficulty}`,
+      `Detected Question Type: ${params.category}${params.isFollowUp ? ' (FOLLOW-UP)' : ''}`,
+      buildCategoryFormatPrompt(params.category, ai.responseTone ?? 'human'),
       styleNote,
-      'Highlight key technical terms in **bold** and use inline `code` or fenced code blocks where appropriate.',
-      'Explain the reasoning briefly. Never fabricate employers, metrics, or facts absent from the resume context.',
+      'Only reference the resume/project context if the question actually relates to the candidate’s background or work. Never fabricate facts.',
       docContext
         ? `\nOptional Candidate Resume & Project Context:\n${docContext}`
         : '\nNo resume uploaded yet.',
@@ -285,9 +493,13 @@ export class OpenAIService {
       onDone: () => params.onDone(fullText),
       onError: params.onError,
       onFallback: (from, to) => {
-        params.onNotice?.(`${from.toUpperCase()} quota/429 reached — switched to ${to.toUpperCase()} automatically.`);
+        params.onNotice?.(`${from} hit limit/error — switched to ${to} automatically.`);
       },
     });
+  }
+
+  private getGeminiCandidateModels(configured?: string): string[] {
+    return Array.from(new Set([migrateGeminiModel(configured), ...GEMINI_FALLBACK_ORDER]));
   }
 
   private async streamGeneric(options: {
@@ -298,7 +510,7 @@ export class OpenAIService {
     onChunk: (delta: string) => void;
     onDone: () => void;
     onError: (code: AIStreamEvent['code'], message: string) => void;
-    onFallback?: (from: 'openai' | 'gemini', to: 'openai' | 'gemini') => void;
+    onFallback?: (from: string, to: string) => void;
   }): Promise<void> {
     const ai = this.storage.getPreferences().ai;
     const attempts = this.resolveAttempts(ai);
@@ -306,7 +518,7 @@ export class OpenAIService {
     if (attempts.length === 0) {
       options.onError(
         'MISSING_KEY',
-        'No API key configured. Open Settings and add your Gemini API key (free tier available) or OpenAI API key.'
+        'No AI provider configured. Open Settings to add a Custom/Free AI (Groq, OpenRouter, Claude, Grok, Ollama), Gemini, or OpenAI key.'
       );
       return;
     }
@@ -314,69 +526,404 @@ export class OpenAIService {
     const controller = new AbortController();
     this.activeControllers.set(options.requestId, controller);
 
+    const sleepAbortable = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted) return resolve();
+        const t = setTimeout(() => {
+          controller.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(t);
+          resolve();
+        };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+      });
+
     try {
-      for (let idx = 0; idx < attempts.length; idx++) {
-        const attempt = attempts[idx];
-        let emittedAny = false;
-        try {
-          const client = new OpenAI({
-            apiKey: attempt.apiKey,
-            baseURL: attempt.baseUrl,
-            timeout: 45_000,
-            maxRetries: 0,
-          });
+      // Allow 1 extra retry pass after a brief pause if every attempt fails with 503/overload
+      const maxPasses = 2;
+      for (let pass = 0; pass < maxPasses; pass++) {
+        let sawOverload = false;
+        let lastMapped: { code: AIStreamEvent['code']; message: string } | null = null;
 
-          const stream = await client.chat.completions.create(
-            {
-              model: attempt.model,
-              temperature: ai.temperature,
-              stream: true,
-              messages: [
-                { role: 'system', content: options.systemPrompt },
-                ...options.history,
-                { role: 'user', content: options.userPrompt },
-              ],
-            },
-            { signal: controller.signal }
-          );
+        for (let idx = 0; idx < attempts.length; idx++) {
+          const attempt = attempts[idx];
+          let emittedAny = false;
+          try {
+            if (attempt.protocol === 'gemini') {
+              await this.streamGeminiNative({
+                apiKey: attempt.apiKey,
+                model: attempt.model,
+                systemPrompt: options.systemPrompt,
+                history: options.history,
+                userPrompt: options.userPrompt,
+                temperature: ai.temperature,
+                signal: controller.signal,
+                onChunk: (delta) => {
+                  emittedAny = true;
+                  options.onChunk(delta);
+                },
+              });
+            } else if (attempt.protocol === 'anthropic') {
+              await this.streamAnthropicNative({
+                apiKey: attempt.apiKey,
+                baseUrl: attempt.baseUrl,
+                model: attempt.model,
+                systemPrompt: options.systemPrompt,
+                history: options.history,
+                userPrompt: options.userPrompt,
+                temperature: ai.temperature,
+                signal: controller.signal,
+                onChunk: (delta) => {
+                  emittedAny = true;
+                  options.onChunk(delta);
+                },
+              });
+            } else {
+              const client = new OpenAI({
+                apiKey: attempt.apiKey,
+                baseURL: attempt.baseUrl,
+                timeout: 45_000,
+                maxRetries: 0,
+              });
 
-          for await (const chunk of stream) {
-            if (controller.signal.aborted) break;
-            const delta = chunk.choices[0]?.delta?.content;
-            if (delta) {
-              emittedAny = true;
-              options.onChunk(delta);
+              const stream = await client.chat.completions.create(
+                {
+                  model: attempt.model,
+                  temperature: ai.temperature,
+                  stream: true,
+                  messages: [
+                    { role: 'system', content: options.systemPrompt },
+                    ...options.history,
+                    { role: 'user', content: options.userPrompt },
+                  ],
+                },
+                { signal: controller.signal }
+              );
+
+              for await (const chunk of stream) {
+                if (controller.signal.aborted) break;
+                const delta = chunk.choices[0]?.delta?.content;
+                if (delta) {
+                  emittedAny = true;
+                  options.onChunk(delta);
+                }
+              }
             }
-          }
 
-          if (!controller.signal.aborted) options.onDone();
-          return;
-        } catch (err) {
-          if (controller.signal.aborted) {
-            options.onError('ABORTED', 'Generation stopped.');
+            if (!controller.signal.aborted) options.onDone();
+            return;
+          } catch (err) {
+            if (controller.signal.aborted) {
+              options.onError('ABORTED', 'Generation stopped.');
+              return;
+            }
+
+            const mapped = this.mapError(err, attempt.provider);
+            lastMapped = mapped;
+            const status = (err as { status?: number })?.status;
+            const isOverload =
+              status === 500 ||
+              status === 502 ||
+              status === 503 ||
+              status === 504 ||
+              /high demand|overloaded|unavailable|try again later|temporarily/i.test(mapped.message);
+            if (isOverload) sawOverload = true;
+
+            const isFailoverStatus =
+              isOverload ||
+              status === 401 ||
+              status === 402 ||
+              status === 403 ||
+              status === 404 ||
+              status === 429 ||
+              mapped.code === 'RATE_LIMIT' ||
+              mapped.code === 'INVALID_KEY' ||
+              mapped.code === 'MISSING_KEY' ||
+              /quota|credit|insufficient/i.test(mapped.message);
+
+            const hasNext = idx + 1 < attempts.length;
+            if (hasNext && !emittedAny && isFailoverStatus) {
+              const nextAttempt = attempts[idx + 1];
+              options.onFallback?.(
+                `${attempt.provider} (${attempt.model})`,
+                `${nextAttempt.provider} (${nextAttempt.model})`
+              );
+              continue;
+            }
+
+            if (!emittedAny && sawOverload && pass + 1 < maxPasses) {
+              break;
+            }
+
+            const finalMsg =
+              sawOverload && !attempts.some((a) => a.protocol !== 'gemini')
+                ? `${mapped.message} Tip: Add a free Groq or OpenRouter key in Settings → Custom AI Providers for instant backup when Gemini spikes.`
+                : mapped.message;
+            options.onError(mapped.code, finalMsg);
             return;
           }
-
-          const mapped = this.mapError(err, attempt.provider, Boolean(this.storage.getGeminiApiKey()));
-          const hasNext = idx + 1 < attempts.length;
-          const canFallback =
-            hasNext &&
-            !emittedAny &&
-            (mapped.code === 'RATE_LIMIT' || mapped.code === 'INVALID_KEY' || mapped.code === 'MISSING_KEY');
-
-          if (canFallback) {
-            const nextAttempt = attempts[idx + 1];
-            options.onFallback?.(attempt.provider, nextAttempt.provider);
-            continue;
-          }
-
-          options.onError(mapped.code, mapped.message);
-          return;
         }
+
+        if (sawOverload && pass + 1 < maxPasses && !controller.signal.aborted) {
+          options.onFallback?.('overloaded models', 'retrying after 1.2s');
+          await sleepAbortable(1200);
+          continue;
+        }
+
+        if (lastMapped) {
+          options.onError(lastMapped.code, lastMapped.message);
+        }
+        return;
       }
     } finally {
       this.activeControllers.delete(options.requestId);
     }
+  }
+
+  private normalizeAlternatingTurns(
+    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    userPrompt: string
+  ): Array<{ role: 'user' | 'assistant'; content: string }> {
+    const raw = [
+      ...history.filter((h) => h.content && h.content.trim()),
+      { role: 'user' as const, content: userPrompt },
+    ];
+    const merged: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    for (const turn of raw) {
+      if (merged.length === 0 && turn.role === 'assistant') continue;
+      const last = merged[merged.length - 1];
+      if (last && last.role === turn.role) last.content += `\n\n${turn.content}`;
+      else merged.push({ role: turn.role, content: turn.content });
+    }
+    return merged;
+  }
+
+  private async callAnthropicMessages(params: {
+    apiKey: string;
+    baseUrl: string;
+    model: string;
+    systemPrompt: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    userPrompt: string;
+    temperature: number;
+    maxTokens: number;
+    signal: AbortSignal;
+  }): Promise<string> {
+    const endpoint = `${params.baseUrl.replace(/\/+$/, '')}/messages`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': params.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: params.model,
+        max_tokens: params.maxTokens,
+        temperature: params.temperature,
+        ...(params.systemPrompt ? { system: params.systemPrompt } : {}),
+        messages: this.normalizeAlternatingTurns(params.history, params.userPrompt),
+      }),
+      signal: params.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new HttpStatusError(res.status, this.extractErrorBody(res.status, text));
+    }
+    const json = (await res.json()) as { content?: Array<{ text?: string }> };
+    return (json.content ?? []).map((p) => p.text || '').join('');
+  }
+
+  private async streamAnthropicNative(params: {
+    apiKey: string;
+    baseUrl: string;
+    model: string;
+    systemPrompt: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    userPrompt: string;
+    temperature: number;
+    signal: AbortSignal;
+    onChunk: (delta: string) => void;
+  }): Promise<void> {
+    const endpoint = `${params.baseUrl.replace(/\/+$/, '')}/messages`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': params.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: params.model,
+        max_tokens: 1024,
+        stream: true,
+        temperature: params.temperature,
+        ...(params.systemPrompt ? { system: params.systemPrompt } : {}),
+        messages: this.normalizeAlternatingTurns(params.history, params.userPrompt),
+      }),
+      signal: params.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new HttpStatusError(res.status, this.extractErrorBody(res.status, text));
+    }
+    if (!res.body) throw new Error('Claude returned an empty stream response.');
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const json = JSON.parse(payload) as {
+            type?: string;
+            delta?: { type?: string; text?: string };
+            error?: { message?: string };
+          };
+          if (json.error?.message) throw new HttpStatusError(500, json.error.message);
+          if (json.type === 'content_block_delta' && json.delta?.text) {
+            params.onChunk(json.delta.text);
+          }
+        } catch (e) {
+          if (e instanceof HttpStatusError) throw e;
+        }
+      }
+    }
+  }
+
+  private async callGeminiGenerateContent(params: {
+    apiKey: string;
+    model: string;
+    systemPrompt: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    userPrompt: string;
+    temperature: number;
+    maxOutputTokens?: number;
+    signal: AbortSignal;
+  }): Promise<string> {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      params.model
+    )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(this.buildGeminiRequestBody(params)),
+      signal: params.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new HttpStatusError(res.status, this.extractErrorBody(res.status, text));
+    }
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    return (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text || '').join('');
+  }
+
+  private async streamGeminiNative(params: {
+    apiKey: string;
+    model: string;
+    systemPrompt: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    userPrompt: string;
+    temperature: number;
+    signal: AbortSignal;
+    onChunk: (delta: string) => void;
+  }): Promise<void> {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      params.model
+    )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(params.apiKey)}`;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(this.buildGeminiRequestBody(params)),
+      signal: params.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new HttpStatusError(res.status, this.extractErrorBody(res.status, text));
+    }
+    if (!res.body) throw new Error('Gemini returned an empty stream response.');
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const json = JSON.parse(payload) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            error?: { code?: number; message?: string };
+          };
+          if (json.error?.message) {
+            throw new HttpStatusError(json.error.code || 500, json.error.message);
+          }
+          for (const part of json.candidates?.[0]?.content?.parts ?? []) {
+            if (part.text) params.onChunk(part.text);
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof HttpStatusError) throw parseErr;
+        }
+      }
+    }
+  }
+
+  private buildGeminiRequestBody(params: {
+    systemPrompt: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    userPrompt: string;
+    temperature: number;
+    maxOutputTokens?: number;
+  }) {
+    const turns = this.normalizeAlternatingTurns(params.history, params.userPrompt);
+    return {
+      ...(params.systemPrompt
+        ? { systemInstruction: { parts: [{ text: params.systemPrompt }] } }
+        : {}),
+      contents: turns.map((t) => ({
+        role: t.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: t.content }],
+      })),
+      generationConfig: {
+        temperature: params.temperature,
+        ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
+      },
+    };
+  }
+
+  private extractErrorBody(status: number, rawBody: string): string {
+    try {
+      const parsed = JSON.parse(rawBody) as {
+        error?: { message?: string; status?: string; type?: string };
+      };
+      if (parsed.error?.message) {
+        const tag = parsed.error.status || parsed.error.type;
+        return `${parsed.error.message}${tag ? ` (${tag})` : ''}`;
+      }
+    } catch {
+      // fall through
+    }
+    return rawBody.slice(0, 220) || `HTTP ${status}`;
   }
 
   private getStyleInstruction(style: AIConfig['responseStyle']): string {
@@ -403,23 +950,27 @@ export class OpenAIService {
     const formatBlock =
       req.module === 'practice'
         ? req.practiceAction === 'evaluate-answer'
-          ? 'Evaluate the candidate response with: **Score (X/10)**, **Strengths**, **Gaps to Improve**, **Stronger Answer**, and **One Follow-Up Question**.'
-          : 'Ask ONE realistic, focused interview question for the target role and level. Do not answer it yourself.'
+          ? 'Give warm, honest, practical feedback like a supportive mentor: **Score (X/10)**, what worked well, what could sound sharper, a natural **Stronger Human Answer**, and **One Follow-Up Question**.'
+          : 'Ask ONE realistic, natural question (mix of conversational, behavioral, or technical as requested). Do not answer it yourself.'
         : buildCategoryFormatPrompt(
-            categoryMap[req.topic] ?? (req.module === 'behavioral' ? 'behavioral' : 'technical')
+            categoryMap[req.topic] ??
+              (req.module === 'behavioral' ? 'behavioral' : req.module === 'resume' ? 'hr' : 'technical'),
+            ai.responseTone ?? 'human'
           );
 
     const docContext = req.includeDocuments ? this.documents.buildContextBlock() : '';
 
     return [
-      'You are Interview Companion, a focused interview preparation coach.',
-      `Target Role: ${ai.targetRole || 'Software Engineer'} | Level: ${ai.difficulty}`,
+      ai.responseTone === 'human'
+        ? 'You are Interview Companion, a helpful, human-sounding assistant for both everyday questions and interview prep.'
+        : 'You are Interview Companion, a focused interview preparation coach.',
+      `Context if relevant: ${ai.targetRole || 'General'} | Level: ${ai.difficulty}`,
       `Module: ${req.module} | Topic: ${req.topic}`,
       formatBlock,
       this.getStyleInstruction(ai.responseStyle),
-      'No filler greetings. Highlight important technical terms in **bold**.',
+      'Sound genuinely human and conversational—no stiff filler openings.',
       docContext
-        ? `\nUploaded User Context (never fabricate facts outside this):\n${docContext}`
+        ? `\nUploaded User Context (only use when relevant; never fabricate facts):\n${docContext}`
         : '\nNo resume or preparation documents uploaded yet.',
     ].join('\n');
   }
@@ -442,28 +993,50 @@ export class OpenAIService {
 
   private mapError(
     err: unknown,
-    provider: 'openai' | 'gemini',
-    hasGeminiKey: boolean
+    provider: string
   ): { code: AIStreamEvent['code']; message: string } {
     const anyErr = err as { status?: number; message?: string };
     const status = anyErr?.status;
     const msg = anyErr?.message || `Unexpected error communicating with ${provider}.`;
-    const label = provider === 'gemini' ? 'Gemini' : 'OpenAI';
 
-    if (status === 401 || /incorrect api key|invalid_api_key|api_key_invalid/i.test(msg)) {
+    if (
+      status === 401 ||
+      status === 403 ||
+      /incorrect api key|invalid_api_key|api_key_invalid|api key not valid|permission_denied|unauthorized/i.test(
+        msg
+      )
+    ) {
       return {
         code: 'INVALID_KEY',
-        message: `Invalid ${label} API key (401). Double-check your key in Settings.`,
+        message: `${provider} invalid/unauthorized API key (${status || 401}): ${msg}`,
       };
     }
-    if (status === 429 || /rate limit|quota|resource_exhausted/i.test(msg)) {
-      const tip =
-        provider === 'openai' && !hasGeminiKey
-          ? ' Tip: Add a free-tier Google Gemini API key in Settings to automatically switch over when OpenAI hits 429.'
-          : ' Wait briefly or switch provider/model in Settings.';
+    if (status === 404 || /not_found|is not found|no longer available|deprecated/i.test(msg)) {
+      return {
+        code: 'UNKNOWN',
+        message: `${provider} model not found (404): ${msg}`,
+      };
+    }
+    if (
+      status === 402 ||
+      status === 429 ||
+      /rate limit|quota|resource_exhausted|insufficient_quota|credit/i.test(msg)
+    ) {
       return {
         code: 'RATE_LIMIT',
-        message: `${label} rate limit or quota reached (429).${tip}`,
+        message: `${provider} rate limit or quota reached (${status || 429}): ${msg}`,
+      };
+    }
+    if (
+      status === 500 ||
+      status === 502 ||
+      status === 503 ||
+      status === 504 ||
+      /high demand|overloaded|unavailable|try again later/i.test(msg)
+    ) {
+      return {
+        code: 'NETWORK',
+        message: `${provider} is temporarily overloaded (${status || 503}): ${msg}`,
       };
     }
     if (status === 400 && /context length|maximum context/i.test(msg)) {
@@ -475,9 +1048,9 @@ export class OpenAIService {
     if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|fetch failed|network|timeout/i.test(msg)) {
       return {
         code: 'NETWORK',
-        message: `Network error reaching ${label}. Check your internet connection or Base URL.`,
+        message: `Network error reaching ${provider}. Check your internet connection or Base URL.`,
       };
     }
-    return { code: 'UNKNOWN', message: `${label}: ${msg}` };
+    return { code: 'UNKNOWN', message: `${provider}: ${msg}` };
   }
 }

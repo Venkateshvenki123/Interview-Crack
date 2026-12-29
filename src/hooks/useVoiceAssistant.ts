@@ -25,6 +25,7 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
   const [pipelineState, setPipelineState] = useState<VoicePipelineState>('disconnected');
   const [stateDetail, setStateDetail] = useState<string>('');
   const [isListening, setIsListening] = useState(false);
+  const [isSpeechDetected, setIsSpeechDetected] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [transcripts, setTranscripts] = useState<TranscriptEntry[]>([]);
   const [interimText, setInterimText] = useState('');
@@ -42,6 +43,10 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
 
   voiceConfigRef.current = voiceConfig;
   isListeningRef.current = isListening;
+
+  useEffect(() => {
+    vadRef.current?.updateConfig(voiceConfig);
+  }, [voiceConfig]);
 
   const sendWS = useCallback((msg: VoiceClientMessage) => {
     const ws = wsRef.current;
@@ -230,6 +235,7 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
     vadRef.current?.stop();
     speechRef.current?.stop();
     setIsListening(false);
+    setIsSpeechDetected(false);
     setAudioLevel(0);
     setInterimText('');
     sendWS({ type: 'set-listening', active: false });
@@ -269,6 +275,7 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
         vadRef.current = recorder;
         await recorder.start(cfg, {
           onLevel: (lvl) => setAudioLevel(lvl),
+          onSpeechActive: (active) => setIsSpeechDetected(active),
           onSegment: (audioBase64, mimeType) => {
             sendWS({
               type: 'audio-segment',
@@ -345,6 +352,7 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
     pipelineState,
     stateDetail,
     isListening,
+    isSpeechDetected,
     audioLevel,
     transcripts,
     interimText,

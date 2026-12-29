@@ -26,11 +26,14 @@ import type {
   ConnectionTestResult,
   DifficultyLevel,
   ResponseStyle,
+  ResponseTone,
   SecurityStatus,
   SpeechLanguage,
   STTEngine,
   WindowPositionPreset,
 } from '@shared/types';
+
+import { CustomProvidersSection } from './CustomProvidersSection';
 
 interface PrivacyAndSettingsPanelProps {
   preferences: AppPreferences;
@@ -38,9 +41,15 @@ interface PrivacyAndSettingsPanelProps {
   microphones: MediaDeviceInfo[];
   onRefreshMicrophones: () => Promise<void>;
   onUpdatePreferences: (partial: Partial<AppPreferences>) => Promise<void>;
-  onSaveApiKey: (key: string) => Promise<void>;
-  onSaveGeminiKey: (key: string) => Promise<void>;
-  onTestConnection: (targetProvider?: 'openai' | 'gemini') => Promise<ConnectionTestResult>;
+  onSaveApiKey: (key: string) => Promise<boolean>;
+  onSaveGeminiKey: (key: string) => Promise<boolean>;
+  onSaveCustomKey: (providerId: string, key: string) => Promise<boolean>;
+  onRemoveCustomKey: (providerId: string) => Promise<void>;
+  onTestConnection: (
+    targetProvider?: 'openai' | 'gemini' | 'custom',
+    customProviderId?: string
+  ) => Promise<ConnectionTestResult>;
+  onListGeminiModels: () => Promise<{ ok: boolean; models: string[]; error?: string }>;
   onPositionWindow: (preset: WindowPositionPreset) => void;
   onToggleNotes: () => void;
   onClearVoiceHistory: () => void;
@@ -55,7 +64,10 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
   onUpdatePreferences,
   onSaveApiKey,
   onSaveGeminiKey,
+  onSaveCustomKey,
+  onRemoveCustomKey,
   onTestConnection,
+  onListGeminiModels,
   onPositionWindow,
   onToggleNotes,
   onClearVoiceHistory,
@@ -67,6 +79,9 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
   const [savingGeminiKey, setSavingGeminiKey] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<{ provider: 'openai' | 'gemini'; ok: boolean; text: string } | null>(null);
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [testing, setTesting] = useState<'openai' | 'gemini' | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -74,23 +89,35 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
   const updateVoice = (patch: Partial<AppPreferences['voice']>) =>
     void onUpdatePreferences({ voice: { ...preferences.voice, ...patch } });
 
-  const handleSaveKey = async () => {
+  const handleSaveKey = async (): Promise<boolean> => {
     setSavingKey(true);
     setTestResult(null);
     try {
-      await onSaveApiKey(apiKeyInput);
-      setApiKeyInput('');
+      const ok = await onSaveApiKey(apiKeyInput);
+      if (ok) {
+        setApiKeyInput('');
+        setKeyStatus({ provider: 'openai', ok: true, text: 'OpenAI key saved securely.' });
+      } else {
+        setKeyStatus({ provider: 'openai', ok: false, text: 'Failed to save OpenAI key.' });
+      }
+      return ok;
     } finally {
       setSavingKey(false);
     }
   };
 
-  const handleSaveGeminiKey = async () => {
+  const handleSaveGeminiKey = async (): Promise<boolean> => {
     setSavingGeminiKey(true);
     setTestResult(null);
     try {
-      await onSaveGeminiKey(geminiKeyInput);
-      setGeminiKeyInput('');
+      const ok = await onSaveGeminiKey(geminiKeyInput);
+      if (ok) {
+        setGeminiKeyInput('');
+        setKeyStatus({ provider: 'gemini', ok: true, text: 'Gemini key saved securely.' });
+      } else {
+        setKeyStatus({ provider: 'gemini', ok: false, text: 'Failed to save Gemini key.' });
+      }
+      return ok;
     } finally {
       setSavingGeminiKey(false);
     }
@@ -100,9 +127,46 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
     setTesting(provider);
     setTestResult(null);
     try {
+      // Auto-save unsaved key in the input box so users can paste -> Test in one click
+      if (provider === 'gemini' && geminiKeyInput.trim()) {
+        const saved = await handleSaveGeminiKey();
+        if (!saved) return;
+      } else if (provider === 'openai' && apiKeyInput.trim()) {
+        const saved = await handleSaveKey();
+        if (!saved) return;
+      }
       setTestResult(await onTestConnection(provider));
     } finally {
       setTesting(null);
+    }
+  };
+
+  const handleLoadGeminiModels = async () => {
+    setLoadingModels(true);
+    setTestResult(null);
+    try {
+      if (geminiKeyInput.trim()) {
+        const saved = await handleSaveGeminiKey();
+        if (!saved) return;
+      }
+      const res = await onListGeminiModels();
+      if (res.ok && res.models.length > 0) {
+        setDiscoveredModels(res.models);
+        setKeyStatus({
+          provider: 'gemini',
+          ok: true,
+          text: `Loaded ${res.models.length} active Gemini models.`,
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          provider: 'gemini',
+          model: preferences.ai.geminiModel,
+          error: res.error || 'No Gemini models returned for this key.',
+        });
+      }
+    } finally {
+      setLoadingModels(false);
     }
   };
 
@@ -168,6 +232,22 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
             </select>
           </label>
         </div>
+
+        {preferences.voice.engine === 'web-speech' && (
+          <div className="rounded-lg p-2 bg-amber-500/10 border border-amber-500/30 text-[10.5px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+            <span>
+              Web Speech API often fails with a network error in desktop Electron builds. Switch to
+              Whisper / Gemini Audio for reliable voice recognition.
+            </span>
+            <button
+              type="button"
+              onClick={() => updateVoice({ engine: 'whisper' })}
+              className="shrink-0 px-2 py-1 rounded bg-amber-500/25 hover:bg-amber-500/35 font-medium"
+            >
+              Switch
+            </button>
+          </div>
+        )}
 
         {preferences.voice.engine === 'whisper' && (
           <>
@@ -303,13 +383,16 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
             </div>
             <input
               type="range"
-              min={700}
+              min={400}
               max={2500}
-              step={100}
+              step={50}
               value={preferences.voice.silencePauseMs}
               onChange={(e) => updateVoice({ silencePauseMs: Number(e.target.value) })}
               className="w-full overlay-slider"
             />
+            <span className="block text-[9px] text-slate-400">
+              400–650ms = fastest real-time text
+            </span>
           </label>
         </div>
 
@@ -350,11 +433,24 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
             }
             className="w-full px-2 py-1.5 rounded-lg bg-white/75 dark:bg-slate-950/60 border border-slate-900/15 dark:border-white/15 text-slate-900 dark:text-slate-100 text-[11px]"
           >
-            <option value="auto">Auto (OpenAI → Gemini fallback on 429)</option>
-            <option value="gemini">Google Gemini Only (Answers + Voice STT)</option>
-            <option value="openai">OpenAI Only (fallback if checked below)</option>
+            <option value="auto">Auto (Custom → OpenAI → Gemini failover)</option>
+            <option value="custom">Custom / Free AI First (with failover)</option>
+            <option value="gemini">Google Gemini First (with failover)</option>
+            <option value="openai">OpenAI First (with failover)</option>
           </select>
         </label>
+
+        <CustomProvidersSection
+          providers={preferences.ai.customProviders ?? []}
+          keyHints={security?.customKeyHints ?? {}}
+          onChangeProviders={(customProviders) =>
+            onUpdatePreferences({ ai: { ...preferences.ai, customProviders } })
+          }
+          onSaveCustomKey={onSaveCustomKey}
+          onRemoveCustomKey={onRemoveCustomKey}
+          onTestCustomProvider={(id) => onTestConnection('custom', id)}
+          onTestResult={(res) => setTestResult(res)}
+        />
 
         {/* Google Gemini Key */}
         <div className="p-2 rounded-lg bg-indigo-500/5 border border-indigo-400/25 space-y-1.5">
@@ -394,20 +490,40 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
               {savingGeminiKey ? 'Saving…' : 'Save'}
             </button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <select
               value={preferences.ai.geminiModel}
               onChange={(e) =>
                 void onUpdatePreferences({ ai: { ...preferences.ai, geminiModel: e.target.value } })
               }
-              className="flex-1 px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-950/60 border border-slate-900/15 dark:border-white/15 text-slate-900 dark:text-slate-100 text-[10.5px]"
+              className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-950/60 border border-slate-900/15 dark:border-white/15 text-slate-900 dark:text-slate-100 text-[10.5px]"
             >
-              {GEMINI_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label} — {m.note}
-                </option>
-              ))}
+              {Array.from(
+                new Set([
+                  preferences.ai.geminiModel,
+                  ...GEMINI_MODELS.map((m) => m.id),
+                  ...discoveredModels,
+                ])
+              )
+                .filter(Boolean)
+                .map((id) => {
+                  const meta = GEMINI_MODELS.find((m) => m.id === id);
+                  return (
+                    <option key={id} value={id}>
+                      {meta ? `${meta.label} (${id})` : id}
+                    </option>
+                  );
+                })}
             </select>
+            <button
+              type="button"
+              disabled={loadingModels}
+              onClick={() => void handleLoadGeminiModels()}
+              title="Fetch active Gemini models for your API key"
+              className="px-2 py-1 rounded-lg border border-slate-900/15 dark:border-white/15 hover:bg-slate-900/5 dark:hover:bg-white/10 text-[10px] font-medium shrink-0"
+            >
+              {loadingModels ? '…' : 'List'}
+            </button>
             <button
               type="button"
               disabled={testing !== null}
@@ -417,6 +533,15 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
               {testing === 'gemini' ? 'Testing…' : 'Test'}
             </button>
           </div>
+          {keyStatus?.provider === 'gemini' && (
+            <div
+              className={`text-[10px] ${
+                keyStatus.ok ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-500'
+              }`}
+            >
+              {keyStatus.text}
+            </div>
+          )}
         </div>
 
         {/* OpenAI Key */}
@@ -496,7 +621,23 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
           Auto-switch to Gemini if OpenAI hits 429 / quota limit
         </label>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2">
+          <label className="space-y-1">
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">Answer Tone</span>
+            <select
+              value={preferences.ai.responseTone ?? 'human'}
+              onChange={(e) =>
+                void onUpdatePreferences({
+                  ai: { ...preferences.ai, responseTone: e.target.value as ResponseTone },
+                })
+              }
+              className="w-full px-1.5 py-1.5 rounded-lg bg-white/75 dark:bg-slate-950/60 border border-slate-900/15 dark:border-white/15 text-slate-900 dark:text-slate-100 text-[10.5px]"
+            >
+              <option value="human">Humanized (Natural)</option>
+              <option value="structured">Structured (Templates)</option>
+            </select>
+          </label>
+
           <label className="space-y-1">
             <span className="text-[10px] text-slate-500 dark:text-slate-400">Length</span>
             <select

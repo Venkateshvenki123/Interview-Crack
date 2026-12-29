@@ -207,21 +207,26 @@ export class VoiceServer {
   ): Promise<void> {
     if (!audioBase64) return;
     const buffer = Buffer.from(audioBase64, 'base64');
-    // Skip tiny/silent blobs (< 1.5 KB)
-    if (buffer.length < 1500) return;
+    // Skip tiny/silent blobs (< 900 B)
+    if (buffer.length < 900) return;
 
     this.isTranscribing = true;
     this.broadcastState('transcribing', 'Transcribing speech…');
 
+    let lastSpeedDetail: string | undefined;
     try {
       const result = await this.whisper.transcribeBuffer(buffer, mimeType, language);
       if (result.text) {
+        const providerLabel = result.provider || 'stt';
+        lastSpeedDetail = `Last STT: ${result.latencyMs}ms (${providerLabel})`;
         this.processTranscriptText(
           result.text,
           true,
           'whisper',
           result.language,
-          result.confidence
+          result.confidence,
+          result.latencyMs,
+          result.provider
         );
       }
     } catch (err) {
@@ -229,7 +234,8 @@ export class VoiceServer {
       this.broadcast({ type: 'ai-error', error: message, code: 'STT_ERROR' });
     } finally {
       this.isTranscribing = false;
-      this.broadcastState(this.computeState());
+      const nextState = this.computeState();
+      this.broadcastState(nextState, nextState === 'listening' ? lastSpeedDetail : undefined);
     }
   }
 
@@ -238,7 +244,9 @@ export class VoiceServer {
     isFinal: boolean,
     source: 'whisper' | 'web-speech',
     language: string,
-    confidence?: number
+    confidence?: number,
+    latencyMs?: number,
+    sttProvider?: string
   ): void {
     const cleaned = rawText.trim();
     if (!cleaned) return;
@@ -276,6 +284,8 @@ export class VoiceServer {
       source,
       language,
       confidence,
+      latencyMs,
+      sttProvider,
       isFinal: true,
       analysis,
       answered: false,

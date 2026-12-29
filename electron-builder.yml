@@ -9,13 +9,16 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - build/icon.png
   - package.json
+
+afterPack: scripts/after-pack.cjs
 
 asar: true
 compression: normal
 
 win:
-  icon: build/icon.png
+  icon: build/icon.ico
   signAndEditExecutable: false
   target:
     - target: nsis

@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
-import { DEFAULT_PREFERENCES } from '../../src/shared/constants';
+import { DEFAULT_PREFERENCES, migrateGeminiModel } from '../../src/shared/constants';
 import type {
   AppPreferences,
+  CustomAIProvider,
+  CustomKeyHint,
   DocumentSummary,
   PrivateNote,
+  ProviderProtocol,
   TranscriptEntry,
   UploadedDocument,
 } from '../../src/shared/types';
@@ -14,6 +17,7 @@ interface SecretStore {
   encrypted: boolean;
   apiKey?: string;
   geminiApiKey?: string;
+  customKeys?: Record<string, string>;
 }
 
 function writeJsonAtomic(filePath: string, data: unknown): void {
@@ -95,6 +99,8 @@ export class StorageService {
       ai: {
         ...DEFAULT_PREFERENCES.ai,
         ...(stored.ai ?? {}),
+        geminiModel: migrateGeminiModel(stored.ai?.geminiModel),
+        customProviders: this.normalizeCustomProviders(stored.ai?.customProviders),
       },
       voice: {
         ...DEFAULT_PREFERENCES.voice,
@@ -129,7 +135,9 @@ export class StorageService {
       ai: {
         ...DEFAULT_PREFERENCES.ai,
         ...next.ai,
+        geminiModel: migrateGeminiModel(next.ai?.geminiModel),
         temperature: Math.min(1, Math.max(0, next.ai.temperature)),
+        customProviders: this.normalizeCustomProviders(next.ai?.customProviders),
       },
       voice: {
         ...DEFAULT_PREFERENCES.voice,
@@ -158,7 +166,7 @@ export class StorageService {
   }
 
   public setApiKey(rawKey: string): { hasApiKey: boolean; hint: string } {
-    this.writeSecretField('apiKey', rawKey.trim());
+    this.writeSecretField('apiKey', this.cleanKey(rawKey));
     return {
       hasApiKey: Boolean(this.getApiKey()),
       hint: this.getApiKeyHint(),
@@ -166,11 +174,18 @@ export class StorageService {
   }
 
   public setGeminiApiKey(rawKey: string): { hasGeminiKey: boolean; hint: string } {
-    this.writeSecretField('geminiApiKey', rawKey.trim());
+    this.writeSecretField('geminiApiKey', this.cleanKey(rawKey));
     return {
       hasGeminiKey: Boolean(this.getGeminiApiKey()),
       hint: this.getGeminiKeyHint(),
     };
+  }
+
+  private cleanKey(raw: string): string {
+    return String(raw ?? '')
+      .trim()
+      .replace(/^["']+|["']+$/g, '')
+      .replace(/\s+/g, '');
   }
 
   public getApiKeyHint(): string {
@@ -196,46 +211,128 @@ export class StorageService {
     return val;
   }
 
-  private writeSecretField(field: 'apiKey' | 'geminiApiKey', trimmed: string): void {
-    const existing = readJsonSafe<SecretStore>(this.secretsPath, {
-      encrypted: this.isEncryptionAvailable(),
-    });
-    const encryptNow = this.isEncryptionAvailable();
+  private normalizeCustomProviders(list: unknown): CustomAIProvider[] {
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item): item is CustomAIProvider => Boolean(item && typeof item === 'object' && (item as CustomAIProvider).id))
+      .map((item): CustomAIProvider => {
+        const protocol: ProviderProtocol =
+          item.protocol === 'anthropic' || item.protocol === 'gemini'
+            ? item.protocol
+            : 'openai-compatible';
+        return {
+          id: String(item.id),
+          name: String(item.name || 'Custom AI').trim().slice(0, 60),
+          protocol,
+          baseUrl: String(item.baseUrl || '').trim(),
+          model: String(item.model || '').trim(),
+          enabled: item.enabled !== false,
+        };
+      })
+      .slice(0, 20);
+  }
 
-    // Re-serialize both fields cleanly under current encryption mode
-    const plainOpenAI = this.readSecretField('apiKey') ?? undefined;
-    const plainGemini = this.readSecretField('geminiApiKey') ?? undefined;
-    const nextPlain: { apiKey?: string; geminiApiKey?: string } = {
-      apiKey: plainOpenAI,
-      geminiApiKey: plainGemini,
+  public getCustomKey(providerId: string): string | null {
+    const store = readJsonSafe<SecretStore | null>(this.secretsPath, null);
+    const val = store?.customKeys?.[providerId];
+    if (!val) return null;
+    if (store?.encrypted) {
+      try {
+        if (!this.isEncryptionAvailable()) return null;
+        return safeStorage.decryptString(Buffer.from(val, 'base64'));
+      } catch {
+        return null;
+      }
+    }
+    return val;
+  }
+
+  public setCustomKey(providerId: string, rawKey: string): CustomKeyHint {
+    const cleaned = this.cleanKey(rawKey);
+    const store = this.readPlainSecrets();
+    if (!store.customKeys) store.customKeys = {};
+    if (cleaned) store.customKeys[providerId] = cleaned;
+    else delete store.customKeys[providerId];
+    this.persistPlainSecrets(store);
+    const saved = this.getCustomKey(providerId);
+    return { hasKey: Boolean(saved), hint: this.maskHint(saved) };
+  }
+
+  public removeCustomKey(providerId: string): void {
+    const store = this.readPlainSecrets();
+    if (store.customKeys && providerId in store.customKeys) {
+      delete store.customKeys[providerId];
+      this.persistPlainSecrets(store);
+    }
+  }
+
+  public getCustomKeyHints(): Record<string, CustomKeyHint> {
+    const store = readJsonSafe<SecretStore | null>(this.secretsPath, null);
+    const hints: Record<string, CustomKeyHint> = {};
+    for (const id of Object.keys(store?.customKeys ?? {})) {
+      const k = this.getCustomKey(id);
+      hints[id] = { hasKey: Boolean(k), hint: this.maskHint(k) };
+    }
+    return hints;
+  }
+
+  private readPlainSecrets(): {
+    apiKey?: string;
+    geminiApiKey?: string;
+    customKeys?: Record<string, string>;
+  } {
+    const raw = readJsonSafe<SecretStore | null>(this.secretsPath, null);
+    const customKeys: Record<string, string> = {};
+    for (const id of Object.keys(raw?.customKeys ?? {})) {
+      const val = this.getCustomKey(id);
+      if (val) customKeys[id] = val;
+    }
+    return {
+      apiKey: this.readSecretField('apiKey') ?? undefined,
+      geminiApiKey: this.readSecretField('geminiApiKey') ?? undefined,
+      customKeys,
     };
-    if (trimmed) nextPlain[field] = trimmed;
-    else delete nextPlain[field];
+  }
 
-    if (!nextPlain.apiKey && !nextPlain.geminiApiKey) {
+  private persistPlainSecrets(nextPlain: {
+    apiKey?: string;
+    geminiApiKey?: string;
+    customKeys?: Record<string, string>;
+  }): void {
+    const customEntries = Object.entries(nextPlain.customKeys ?? {}).filter(([, v]) => Boolean(v));
+    if (!nextPlain.apiKey && !nextPlain.geminiApiKey && customEntries.length === 0) {
       if (fs.existsSync(this.secretsPath)) fs.unlinkSync(this.secretsPath);
       return;
     }
 
-    const store: SecretStore = {
-      encrypted: encryptNow,
-      ...(nextPlain.apiKey
-        ? {
-            apiKey: encryptNow
-              ? safeStorage.encryptString(nextPlain.apiKey).toString('base64')
-              : nextPlain.apiKey,
-          }
-        : {}),
-      ...(nextPlain.geminiApiKey
-        ? {
-            geminiApiKey: encryptNow
-              ? safeStorage.encryptString(nextPlain.geminiApiKey).toString('base64')
-              : nextPlain.geminiApiKey,
-          }
-        : {}),
+    const encryptVal = (val: string, doEncrypt: boolean) =>
+      doEncrypt ? safeStorage.encryptString(val).toString('base64') : val;
+
+    let encryptNow = this.isEncryptionAvailable();
+    const buildStore = (doEncrypt: boolean): SecretStore => {
+      const customKeys: Record<string, string> = {};
+      for (const [id, v] of customEntries) customKeys[id] = encryptVal(v, doEncrypt);
+      return {
+        encrypted: doEncrypt,
+        ...(nextPlain.apiKey ? { apiKey: encryptVal(nextPlain.apiKey, doEncrypt) } : {}),
+        ...(nextPlain.geminiApiKey ? { geminiApiKey: encryptVal(nextPlain.geminiApiKey, doEncrypt) } : {}),
+        ...(customEntries.length > 0 ? { customKeys } : {}),
+      };
     };
-    void existing;
-    writeJsonAtomic(this.secretsPath, store);
+
+    try {
+      writeJsonAtomic(this.secretsPath, buildStore(encryptNow));
+    } catch {
+      encryptNow = false;
+      writeJsonAtomic(this.secretsPath, buildStore(false));
+    }
+  }
+
+  private writeSecretField(field: 'apiKey' | 'geminiApiKey', trimmed: string): void {
+    const nextPlain = this.readPlainSecrets();
+    if (trimmed) nextPlain[field] = trimmed;
+    else delete nextPlain[field];
+    this.persistPlainSecrets(nextPlain);
   }
 
   private maskHint(key: string | null): string {

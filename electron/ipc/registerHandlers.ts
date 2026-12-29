@@ -64,6 +64,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       apiKeyHint: storage.getApiKeyHint(),
       hasGeminiKey: Boolean(storage.getGeminiApiKey()),
       geminiKeyHint: storage.getGeminiKeyHint(),
+      customKeyHints: storage.getCustomKeyHints(),
       shortcutsStatus: shortcuts.getStatus(),
     };
   });
@@ -134,12 +135,38 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     }
   });
 
+  ipcMain.handle('secrets:set-custom-key', (_event, providerId: string, key: string) => {
+    try {
+      const result = storage.setCustomKey(String(providerId), String(key ?? ''));
+      return { ok: true, data: result };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to store provider API key.',
+      };
+    }
+  });
+
+  ipcMain.handle('secrets:remove-custom-key', (_event, providerId: string) => {
+    storage.removeCustomKey(String(providerId));
+    return { ok: true };
+  });
+
   ipcMain.handle(
     'ai:test-connection',
-    async (_event, override?: Partial<AIConfig>, targetProvider?: 'openai' | 'gemini') => {
-      return openai.testConnection(override, targetProvider);
+    async (
+      _event,
+      override?: Partial<AIConfig>,
+      targetProvider?: 'openai' | 'gemini' | 'custom',
+      customProviderId?: string
+    ) => {
+      return openai.testConnection(override, targetProvider, customProviderId);
     }
   );
+
+  ipcMain.handle('ai:list-gemini-models', async () => {
+    return openai.listGeminiModels();
+  });
 
   ipcMain.handle('ai:ask', async (event, req: AIAskRequest) => {
     await openai.streamAnswer(event.sender, req);

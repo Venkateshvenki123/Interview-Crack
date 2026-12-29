@@ -34,7 +34,25 @@ export type DifficultyLevel = 'junior' | 'mid' | 'senior' | 'staff';
 
 export type ResponseStyle = 'concise' | 'balanced' | 'detailed';
 
-export type AIProvider = 'auto' | 'gemini' | 'openai';
+export type ResponseTone = 'human' | 'structured';
+
+export type AIProvider = 'auto' | 'custom' | 'gemini' | 'openai';
+
+export type ProviderProtocol = 'openai-compatible' | 'anthropic' | 'gemini';
+
+export interface CustomAIProvider {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  model: string;
+  enabled: boolean;
+}
+
+export interface CustomKeyHint {
+  hasKey: boolean;
+  hint: string;
+}
 
 export type STTEngine = 'whisper' | 'web-speech';
 
@@ -86,9 +104,11 @@ export interface AIConfig {
   baseUrl: string;
   temperature: number;
   responseStyle: ResponseStyle; // concise=short, balanced=medium, detailed=detailed
+  responseTone: ResponseTone; // human=natural conversational, structured=formal interview templates
   targetRole: string;
   difficulty: DifficultyLevel;
   autoFallbackOn429: boolean;
+  customProviders: CustomAIProvider[];
 }
 
 export interface VoiceConfig {
@@ -102,8 +122,8 @@ export interface VoiceConfig {
   noiseSuppression: boolean;
   autoGainControl: boolean;
   vadThreshold: number; // 0.008..0.08
-  silencePauseMs: number; // 700..2500
-  incompleteWaitMs: number; // 1200..4000
+  silencePauseMs: number; // 400..2500
+  incompleteWaitMs: number; // 600..4000
   autoAnswerQuestions: boolean;
   includeDocumentsInVoice: boolean;
   autoSpeakResponse: boolean;
@@ -133,6 +153,7 @@ export interface SecurityStatus {
   apiKeyHint: string;
   hasGeminiKey: boolean;
   geminiKeyHint: string;
+  customKeyHints: Record<string, CustomKeyHint>;
   shortcutsStatus: ShortcutStatus[];
 }
 
@@ -232,6 +253,8 @@ export interface TranscriptEntry {
   source: STTEngine;
   language: string;
   confidence?: number; // 0..1 when available
+  latencyMs?: number;
+  sttProvider?: string;
   isFinal: boolean;
   analysis?: QuestionAnalysis;
   answered?: boolean;
@@ -278,7 +301,7 @@ export type VoiceServerMessage =
 
 export interface ConnectionTestResult {
   ok: boolean;
-  provider?: 'openai' | 'gemini';
+  provider?: string;
   model: string;
   latencyMs?: number;
   error?: string;

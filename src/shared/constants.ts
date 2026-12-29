@@ -2,6 +2,7 @@ import type {
   AppPreferences,
   AssistantModule,
   BehavioralTopic,
+  ProviderProtocol,
   QuestionCategory,
   ResumeTopic,
   SpeechLanguage,
@@ -25,13 +26,15 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   ai: {
     provider: 'auto',
     model: 'gpt-4o-mini',
-    geminiModel: 'gemini-2.0-flash',
+    geminiModel: 'gemini-3.5-flash-lite',
     baseUrl: 'https://api.openai.com/v1',
-    temperature: 0.35,
+    temperature: 0.6,
     responseStyle: 'concise',
+    responseTone: 'human',
     targetRole: 'Software Engineer',
     difficulty: 'mid',
     autoFallbackOn429: true,
+    customProviders: [],
   },
   voice: {
     engine: 'whisper',
@@ -43,9 +46,9 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     echoCancellation: true,
     noiseSuppression: true,
     autoGainControl: true,
-    vadThreshold: 0.022,
-    silencePauseMs: 1200,
-    incompleteWaitMs: 2200,
+    vadThreshold: 0.018,
+    silencePauseMs: 650,
+    incompleteWaitMs: 1100,
     autoAnswerQuestions: true,
     includeDocumentsInVoice: true,
     autoSpeakResponse: false,
@@ -64,12 +67,125 @@ export const AVAILABLE_MODELS = [
 
 export const GEMINI_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+export const DEPRECATED_GEMINI_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-flash-latest',
+  'gemini-1.5-pro',
+  'gemini-1.5-pro-latest',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+]);
+
+export function migrateGeminiModel(model?: string): string {
+  const cleaned = (model || '').trim().replace(/^models\//, '');
+  if (!cleaned || DEPRECATED_GEMINI_MODELS.has(cleaned)) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return cleaned;
+}
+
 export const GEMINI_MODELS = [
-  { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', note: 'Fast, accurate & generous free tier' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', note: 'Balanced speed & coding quality' },
-  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', note: 'Deep reasoning for system design' },
-  { id: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash', note: 'Legacy reliable fast fallback' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', note: 'Fastest & free-tier friendly (Recommended)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', note: 'Best speed, coding & interview quality' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', note: 'Active lightweight fallback model' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview', note: 'Deep reasoning for system design' },
 ] as const;
+
+export const GEMINI_FALLBACK_ORDER = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.1-pro-preview',
+] as const;
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  model: string;
+  note: string;
+  keyPlaceholder: string;
+}
+
+export const CUSTOM_PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'groq',
+    label: 'Groq (Free & Fast)',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
+    note: 'Generous free tier + fast Whisper STT',
+    keyPlaceholder: 'gsk_...',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter (Free Models)',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'meta-llama/llama-3.3-70b-instruct:free',
+    note: 'Access dozens of free & paid models',
+    keyPlaceholder: 'sk-or-...',
+  },
+  {
+    id: 'grok',
+    label: 'xAI Grok',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.x.ai/v1',
+    model: 'grok-3-mini',
+    note: 'xAI Grok OpenAI-compatible API',
+    keyPlaceholder: 'xai-...',
+  },
+  {
+    id: 'claude',
+    label: 'Anthropic Claude',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-sonnet-4-20250514',
+    note: 'Native Claude Messages API',
+    keyPlaceholder: 'sk-ant-...',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    note: 'Affordable coding & reasoning API',
+    keyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'mistral',
+    label: 'Mistral',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.mistral.ai/v1',
+    model: 'mistral-small-latest',
+    note: 'Fast European LLM API',
+    keyPlaceholder: 'API key...',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama (Local Free)',
+    protocol: 'openai-compatible',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'llama3.2',
+    note: '100% offline local LLM (no API key)',
+    keyPlaceholder: 'No key needed',
+  },
+  {
+    id: 'custom',
+    label: 'Custom Free AI / Gateway',
+    protocol: 'openai-compatible',
+    baseUrl: '',
+    model: '',
+    note: 'Any OpenAI-compatible endpoint',
+    keyPlaceholder: 'API key (optional for local)',
+  },
+];
 
 export const WHISPER_MODELS = [
   { id: 'whisper-1', label: 'whisper-1', note: 'Reliable, supports verbose confidence & prompts' },
@@ -91,7 +207,7 @@ export const QUESTION_CATEGORY_LABELS: Record<QuestionCategory, string> = {
   hr: 'HR',
   'system-design': 'System Design',
   'follow-up': 'Follow-up',
-  general: 'Question',
+  general: 'General',
 };
 
 export interface ModuleTopicDef {

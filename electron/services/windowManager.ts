@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import os from 'node:os';
-import { BrowserWindow, screen } from 'electron';
+import path from 'node:path';
+import { app, BrowserWindow, screen } from 'electron';
 import type { WindowPositionPreset, WindowPreferences } from '../../src/shared/types';
 import type { StorageService } from './storageService';
 
@@ -110,6 +112,11 @@ export class WindowManager {
     return this.notesProtectionActive;
   }
 
+  private getAppIconPath(): string | undefined {
+    const candidate = path.join(app.getAppPath(), 'build', 'icon.png');
+    return fs.existsSync(candidate) ? candidate : undefined;
+  }
+
   public async createMainWindow(): Promise<BrowserWindow> {
     const prefs = this.storage.getPreferences();
     const workArea = screen.getPrimaryDisplay().workArea;
@@ -141,6 +148,7 @@ export class WindowManager {
       vibrancy: process.platform === 'darwin' ? 'under-window' : undefined,
       visualEffectState: process.platform === 'darwin' ? 'active' : undefined,
       backgroundColor: '#00000000',
+      icon: this.getAppIconPath(),
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
@@ -202,6 +210,7 @@ export class WindowManager {
       hasShadow: true,
       roundedCorners: true,
       backgroundColor: '#00000000',
+      icon: this.getAppIconPath(),
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,

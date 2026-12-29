@@ -15,7 +15,7 @@ const STOP_WORDS = new Set([
 
 const FILLER_ONLY = /^(ok|okay|yeah|yes|no|right|got it|makes sense|cool|great|thanks|thank you|hello|hi|good morning|good afternoon|good evening|can you hear me|am i audible|you are audible|sure|hmm|uh|um|alright|fine|nice)[.!?,\s]*$/i;
 
-const QUESTION_STARTERS = /^(what|whats|what's|why|how|when|where|which|who|whom|whose|can|could|would|should|will|do|does|did|is|are|was|were|have|has|had|explain|describe|walk me through|tell me about|compare|differentiate|implement|write|design|architect|build|create|debug|optimize|solve|reverse|find|check|sort|calculate|give me an example|suppose|imagine|let's say)\b/i;
+const QUESTION_STARTERS = /^(what|whats|what's|why|how|when|where|which|who|whom|whose|can|could|would|should|will|do|does|did|is|are|was|were|have|has|had|explain|describe|walk me through|tell me about|tell me|share|compare|differentiate|implement|write|design|architect|build|create|debug|optimize|solve|reverse|find|check|sort|calculate|give me|draft|help me|suggest|recommend|translate|summarize|suppose|imagine|let's say)\b/i;
 
 const INCOMPLETE_ENDINGS = /\b(and|or|but|because|so|if|when|while|between|versus|vs|of|in|on|at|to|for|with|about|like|such as|that|which|how to|can you|could you|would you|what is the|what are the|explain the|design a|implement a)\s*$/i;
 
@@ -27,9 +27,9 @@ const CODING_KEYWORDS = /\b(write code|implement|algorithm|function|method|leetc
 
 const BEHAVIORAL_KEYWORDS = /\b(tell me about a time|give me an example|describe a situation|conflict|disagree|disagreement|challenge|difficult|failure|mistake|proud of|leadership|led a team|mentor|stakeholder|tight deadline|pressure|prioritiz|feedback|handled|collaborat|cross[- ]?team|star method)\b/i;
 
-const HR_KEYWORDS = /\b(salary|compensation|ctc|expected ctc|notice period|relocat|why (should we hire|do you want to work|are you leaving|this company|this role)|strengths and weaknesses|greatest weakness|greatest strength|where do you see yourself|career goal|five years|culture fit|work style|remote|hybrid|joining date|availability|introduce yourself|tell me about yourself)\b/i;
+const HR_KEYWORDS = /\b(salary|compensation|ctc|expected ctc|notice period|relocat|why (should we hire|do you want to work|are you leaving|this company|this role)|strengths and weaknesses|greatest weakness|greatest strength|where do you see yourself|career goal|five years|culture fit|work style|remote|hybrid|joining date|availability|introduce yourself|tell me about yourself|your hobbies|free time|about you|where are you from|family background|motivation|why you)\b/i;
 
-const TECHNICAL_KEYWORDS = /\b(difference between|compare|explain|how does|what is|acid|sql|nosql|index|indexing|b[- ]?tree|join|transaction|isolation|normalization|rest|graphql|grpc|websocket|http|https|tls|oauth|jwt|cors|event loop|promise|async|await|closure|hoisting|prototype|typescript|javascript|python|java|react|hooks|useeffect|virtual dom|node\.?js|docker|kubernetes|ci\/cd|git|memory leak|deadlock|concurrency|multithreading|mutex|semaphore|tcp|udp|dns|oop|solid|design pattern|singleton|factory|observer|dependency injection)\b/i;
+const TECHNICAL_KEYWORDS = /\b(acid|sql|nosql|database|index|indexing|b[- ]?tree|join|transaction|isolation|normalization|rest\s+(api|vs|and|or)|graphql|grpc|websocket|http|https|tls|ssl|oauth|jwt|cors|event loop|promise|async|await|closure|hoisting|prototype|typescript|javascript|python|java|c\+\+|golang|rust|react|hooks|useeffect|virtual dom|node\.?js|docker|kubernetes|ci\/cd|git|memory leak|deadlock|concurrency|multithreading|mutex|semaphore|tcp|udp|dns|oop|solid|design pattern|singleton|factory|observer|dependency injection|compiler|kernel|cpu|ram|thread|process|api|backend|frontend|cloud|aws|azure|gcp|linux)\b/i;
 
 export class QuestionDetector {
   private readonly recent: SeenEntry[] = [];

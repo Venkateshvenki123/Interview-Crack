@@ -30,19 +30,21 @@ function pickSupportedMimeType(): string {
 
 export interface VadRecorderCallbacks {
   onLevel: (level: number) => void;
+  onSpeechActive?: (active: boolean) => void;
   onSegment: (audioBase64: string, mimeType: string) => void;
   onError: (message: string) => void;
 }
 
 /**
- * Microphone recorder with lightweight Web Audio API RMS Voice Activity Detection.
- * Captures ONLY user microphone input via explicit getUserMedia permission.
+ * Low-latency microphone recorder with Web Audio API RMS Voice Activity Detection.
+ * Uses setInterval instead of requestAnimationFrame so VAD stays responsive even when
+ * the overlay is unfocused or behind another window.
  */
 export class VadAudioRecorder {
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
-  private rafId: number | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
   private isSpeaking = false;
@@ -50,10 +52,18 @@ export class VadAudioRecorder {
   private speechStartedAt = 0;
   private running = false;
   private mimeType = '';
-  private readonly maxSegmentMs = 22_000;
+  private activeConfig: VoiceConfig | null = null;
+  private readonly maxSegmentMs = 12_000;
+  private readonly minSpeechMs = 260;
+  private readonly minBlobBytes = 900;
+
+  public updateConfig(config: VoiceConfig): void {
+    this.activeConfig = config;
+  }
 
   public async start(config: VoiceConfig, callbacks: VadRecorderCallbacks): Promise<void> {
     this.stop();
+    this.activeConfig = config;
 
     const audioConstraints: MediaTrackConstraints = {
       echoCancellation: config.echoCancellation,
@@ -74,15 +84,16 @@ export class VadAudioRecorder {
     const source = this.audioCtx.createMediaStreamSource(this.stream);
     this.analyser = this.audioCtx.createAnalyser();
     this.analyser.fftSize = 512;
-    this.analyser.smoothingTimeConstant = 0.25;
+    this.analyser.smoothingTimeConstant = 0.15;
     source.connect(this.analyser);
 
     this.mimeType = pickSupportedMimeType();
     this.running = true;
 
     const samples = new Float32Array(this.analyser.fftSize);
-    const loop = () => {
+    this.pollTimer = setInterval(() => {
       if (!this.running || !this.analyser) return;
+      const cfg = this.activeConfig ?? config;
       this.analyser.getFloatTimeDomainData(samples);
 
       let sum = 0;
@@ -90,44 +101,41 @@ export class VadAudioRecorder {
         sum += samples[i] * samples[i];
       }
       const rms = Math.sqrt(sum / samples.length);
-      // Normalize roughly to 0..1 for the level meter
       callbacks.onLevel(Math.min(1, rms * 8));
 
       const now = performance.now();
-      const above = rms >= config.vadThreshold;
+      const above = rms >= cfg.vadThreshold;
 
       if (above) {
         this.silenceStartedAt = 0;
         if (!this.isSpeaking) {
           this.isSpeaking = true;
           this.speechStartedAt = now;
+          callbacks.onSpeechActive?.(true);
           this.beginRecording(callbacks);
         } else if (now - this.speechStartedAt >= this.maxSegmentMs) {
-          // Force flush long monologues so latency stays low
+          // Force flush long monologues so text appears quickly
           this.finishSegment(callbacks, true);
         }
       } else if (this.isSpeaking) {
         if (!this.silenceStartedAt) {
           this.silenceStartedAt = now;
-        } else if (now - this.silenceStartedAt >= config.silencePauseMs) {
+        } else if (now - this.silenceStartedAt >= cfg.silencePauseMs) {
           const duration = now - this.speechStartedAt;
-          this.finishSegment(callbacks, duration >= 420);
+          this.finishSegment(callbacks, duration >= this.minSpeechMs);
         }
       }
-
-      this.rafId = requestAnimationFrame(loop);
-    };
-
-    this.rafId = requestAnimationFrame(loop);
+    }, 40);
   }
 
   public stop(): void {
     this.running = false;
     this.isSpeaking = false;
     this.silenceStartedAt = 0;
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+    this.activeConfig = null;
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
     }
     if (this.recorder && this.recorder.state !== 'inactive') {
       try {
@@ -158,15 +166,17 @@ export class VadAudioRecorder {
     if (!this.stream) return;
     this.chunks = [];
     try {
-      const rec = this.mimeType
-        ? new MediaRecorder(this.stream, { mimeType: this.mimeType })
-        : new MediaRecorder(this.stream);
+      const recOptions: MediaRecorderOptions = {
+        audioBitsPerSecond: 24_000, // ~4-5x smaller upload than 128kbps while crystal clear for speech
+        ...(this.mimeType ? { mimeType: this.mimeType } : {}),
+      };
+      const rec = new MediaRecorder(this.stream, recOptions);
       rec.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) this.chunks.push(ev.data);
       };
       rec.onerror = () => callbacks.onError('Audio recording error occurred.');
       this.recorder = rec;
-      rec.start(250);
+      rec.start(150);
     } catch (err) {
       callbacks.onError(
         err instanceof Error ? err.message : 'Unable to start microphone recorder.'
@@ -179,6 +189,7 @@ export class VadAudioRecorder {
     this.recorder = null;
     this.isSpeaking = false;
     this.silenceStartedAt = 0;
+    callbacks.onSpeechActive?.(false);
 
     if (!rec || rec.state === 'inactive') return;
     const localChunks = this.chunks;
@@ -188,7 +199,7 @@ export class VadAudioRecorder {
     rec.onstop = () => {
       if (!shouldEmit || localChunks.length === 0) return;
       const blob = new Blob(localChunks, { type: mime });
-      if (blob.size < 1600) return;
+      if (blob.size < this.minBlobBytes) return;
       void blobToBase64(blob)
         .then((b64) => callbacks.onSegment(b64, mime))
         .catch(() => callbacks.onError('Failed to encode audio segment.'));

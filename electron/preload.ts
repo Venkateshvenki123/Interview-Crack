@@ -5,6 +5,7 @@ import type {
   AIStreamEvent,
   AppPreferences,
   ConnectionTestResult,
+  CustomKeyHint,
   DocumentSummary,
   IPCResult,
   MicPermissionResult,
@@ -37,10 +38,14 @@ export interface InterviewCompanionAPI {
 
   setApiKey: (key: string) => Promise<IPCResult<{ hasApiKey: boolean; hint: string }>>;
   setGeminiApiKey: (key: string) => Promise<IPCResult<{ hasGeminiKey: boolean; hint: string }>>;
+  setCustomKey: (providerId: string, key: string) => Promise<IPCResult<CustomKeyHint>>;
+  removeCustomKey: (providerId: string) => Promise<IPCResult>;
   testConnection: (
     override?: Partial<AIConfig>,
-    targetProvider?: 'openai' | 'gemini'
+    targetProvider?: 'openai' | 'gemini' | 'custom',
+    customProviderId?: string
   ) => Promise<ConnectionTestResult>;
+  listGeminiModels: () => Promise<{ ok: boolean; models: string[]; error?: string }>;
   askAI: (req: AIAskRequest) => Promise<void>;
   abortAI: (requestId?: string) => Promise<void>;
   onAIStreamEvent: (callback: (event: AIStreamEvent) => void) => () => void;
@@ -86,8 +91,11 @@ const api: InterviewCompanionAPI = {
 
   setApiKey: (key) => ipcRenderer.invoke('secrets:set-api-key', key),
   setGeminiApiKey: (key) => ipcRenderer.invoke('secrets:set-gemini-key', key),
-  testConnection: (override, targetProvider) =>
-    ipcRenderer.invoke('ai:test-connection', override, targetProvider),
+  setCustomKey: (providerId, key) => ipcRenderer.invoke('secrets:set-custom-key', providerId, key),
+  removeCustomKey: (providerId) => ipcRenderer.invoke('secrets:remove-custom-key', providerId),
+  testConnection: (override, targetProvider, customProviderId) =>
+    ipcRenderer.invoke('ai:test-connection', override, targetProvider, customProviderId),
+  listGeminiModels: () => ipcRenderer.invoke('ai:list-gemini-models'),
   askAI: (req) => ipcRenderer.invoke('ai:ask', req),
   abortAI: (requestId) => ipcRenderer.invoke('ai:abort', requestId),
   onAIStreamEvent: (callback) => {

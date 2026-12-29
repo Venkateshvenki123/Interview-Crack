@@ -216,7 +216,17 @@ export const App: React.FC = () => {
     });
   };
 
-  const hasAnyAIKey = Boolean(security?.hasApiKey || security?.hasGeminiKey);
+  const hasCustomConfigured = (prefs.ai.customProviders ?? []).some(
+    (p) =>
+      p.enabled &&
+      p.baseUrl.trim() &&
+      p.model.trim() &&
+      (Boolean(security?.customKeyHints?.[p.id]?.hasKey) ||
+        /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(p.baseUrl))
+  );
+  const hasAnyAIKey = Boolean(
+    security?.hasApiKey || security?.hasGeminiKey || hasCustomConfigured
+  );
   const isDark = prefs.window.theme === 'dark';
   const alpha = Math.max(0.2, Math.min(1, prefs.window.opacity / 100));
 
@@ -271,12 +281,14 @@ export const App: React.FC = () => {
         {activeTab === 'live' && (
           <LiveVoiceWorkspace
             voiceConfig={prefs.voice}
+            responseTone={prefs.ai.responseTone ?? 'human'}
             hasApiKey={hasAnyAIKey}
             documentCount={documents.length}
             wsConnected={voice.wsConnected}
             pipelineState={voice.pipelineState}
             stateDetail={voice.stateDetail}
             isListening={voice.isListening}
+            isSpeechDetected={voice.isSpeechDetected}
             audioLevel={voice.audioLevel}
             transcripts={voice.transcripts}
             interimText={voice.interimText}
@@ -287,6 +299,9 @@ export const App: React.FC = () => {
             onToggleListening={voice.toggleListening}
             onUpdateVoiceConfig={(patch) =>
               handleUpdatePreferences({ voice: { ...prefs.voice, ...patch } })
+            }
+            onUpdateTone={(tone) =>
+              handleUpdatePreferences({ ai: { ...prefs.ai, responseTone: tone } })
             }
             onAskManual={voice.askManual}
             onCancelAI={voice.cancelAI}
@@ -417,19 +432,42 @@ export const App: React.FC = () => {
             onUpdatePreferences={handleUpdatePreferences}
             onSaveApiKey={async (key) => {
               const res = await window.interviewAPI.setApiKey(key);
-              if (!res.ok) return showToast(res.error || 'Failed to save OpenAI key');
+              if (!res.ok) {
+                showToast(res.error || 'Failed to save OpenAI key');
+                return false;
+              }
               await refreshSecurity();
               showToast('OpenAI API key encrypted and saved');
+              return true;
             }}
             onSaveGeminiKey={async (key) => {
               const res = await window.interviewAPI.setGeminiApiKey(key);
-              if (!res.ok) return showToast(res.error || 'Failed to save Gemini key');
+              if (!res.ok) {
+                showToast(res.error || 'Failed to save Gemini key');
+                return false;
+              }
               await refreshSecurity();
               showToast('Gemini API key encrypted and saved');
+              return true;
             }}
-            onTestConnection={(targetProvider) =>
-              window.interviewAPI.testConnection(undefined, targetProvider)
+            onSaveCustomKey={async (providerId, key) => {
+              const res = await window.interviewAPI.setCustomKey(providerId, key);
+              if (!res.ok) {
+                showToast(res.error || 'Failed to save provider key');
+                return false;
+              }
+              await refreshSecurity();
+              showToast('Provider API key encrypted and saved');
+              return true;
+            }}
+            onRemoveCustomKey={async (providerId) => {
+              await window.interviewAPI.removeCustomKey(providerId);
+              await refreshSecurity();
+            }}
+            onTestConnection={(targetProvider, customProviderId) =>
+              window.interviewAPI.testConnection(undefined, targetProvider, customProviderId)
             }
+            onListGeminiModels={() => window.interviewAPI.listGeminiModels()}
             onPositionWindow={(preset) => void window.interviewAPI.positionWindow(preset)}
             onToggleNotes={() => void window.interviewAPI.toggleNotesWindow()}
             onClearVoiceHistory={voice.clearAllVoiceHistory}

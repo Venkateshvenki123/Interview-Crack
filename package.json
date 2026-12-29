@@ -1,6 +1,6 @@
 {
   "name": "interview-companion",
-  "version": "2.0.0",
+  "version": "2.3.3",
   "description": "Private transparent floating overlay with real-time voice listening and AI interview preparation assistance.",
   "author": "Interview Companion",
   "main": "dist-electron/electron/main.js",

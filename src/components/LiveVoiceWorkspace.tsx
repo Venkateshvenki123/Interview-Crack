@@ -16,7 +16,9 @@ import {
 } from 'lucide-react';
 import { QUESTION_CATEGORY_LABELS, SPEECH_LANGUAGES } from '@shared/constants';
 import type {
+  AIConfig,
   ConversationTurn,
+  ResponseTone,
   SpeechLanguage,
   TranscriptEntry,
   VoiceConfig,
@@ -27,12 +29,14 @@ import { MarkdownLite } from './MarkdownLite';
 
 interface LiveVoiceWorkspaceProps {
   voiceConfig: VoiceConfig;
+  responseTone: ResponseTone;
   hasApiKey: boolean;
   documentCount: number;
   wsConnected: boolean;
   pipelineState: VoicePipelineState;
   stateDetail: string;
   isListening: boolean;
+  isSpeechDetected?: boolean;
   audioLevel: number;
   transcripts: TranscriptEntry[];
   interimText: string;
@@ -42,6 +46,7 @@ interface LiveVoiceWorkspaceProps {
   isSpeakingTTS: boolean;
   onToggleListening: () => void;
   onUpdateVoiceConfig: (patch: Partial<VoiceConfig>) => Promise<void>;
+  onUpdateTone: (tone: AIConfig['responseTone']) => Promise<void>;
   onAskManual: (text: string, transcriptId?: string) => void;
   onCancelAI: () => void;
   onClearTranscripts: () => void;
@@ -71,12 +76,14 @@ function formatTime(iso: string): string {
 
 export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
   voiceConfig,
+  responseTone,
   hasApiKey,
   documentCount,
   wsConnected,
   pipelineState,
   stateDetail,
   isListening,
+  isSpeechDetected = false,
   audioLevel,
   transcripts,
   interimText,
@@ -86,6 +93,7 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
   isSpeakingTTS,
   onToggleListening,
   onUpdateVoiceConfig,
+  onUpdateTone,
   onAskManual,
   onCancelAI,
   onClearTranscripts,
@@ -148,7 +156,15 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className={`text-[11.5px] font-semibold ${meta.color}`}>{meta.label}</span>
+                <span
+                  className={`text-[11.5px] font-semibold ${
+                    isSpeechDetected && pipelineState === 'listening'
+                      ? 'text-emerald-500 dark:text-emerald-300 animate-pulse'
+                      : meta.color
+                  }`}
+                >
+                  {isSpeechDetected && pipelineState === 'listening' ? 'Hearing speech…' : meta.label}
+                </span>
                 {documentCount > 0 && voiceConfig.includeDocumentsInVoice && (
                   <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-200 font-medium">
                     +{documentCount} doc
@@ -164,20 +180,49 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
             </div>
           </div>
 
-          <select
-            aria-label="Speech language"
-            value={voiceConfig.language}
-            onChange={(e) =>
-              void onUpdateVoiceConfig({ language: e.target.value as SpeechLanguage })
-            }
-            className="px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-950/60 border border-slate-900/15 dark:border-white/15 text-[10.5px] text-slate-800 dark:text-slate-100 shrink-0"
-          >
-            {SPEECH_LANGUAGES.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.id}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const cur = voiceConfig.silencePauseMs;
+                const next = cur <= 500 ? 650 : cur <= 800 ? 1200 : 450;
+                void onUpdateVoiceConfig({
+                  silencePauseMs: next,
+                  incompleteWaitMs: next <= 500 ? 850 : next <= 800 ? 1100 : 1800,
+                });
+              }}
+              title="Click to cycle voice pause speed: Turbo (450ms) / Fast (650ms) / Relaxed (1200ms)"
+              className="px-1.5 py-1 rounded-lg border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-[9.5px] font-mono text-sky-700 dark:text-sky-200 shrink-0 transition-colors"
+            >
+              ⚡{voiceConfig.silencePauseMs}ms
+            </button>
+            <button
+              type="button"
+              onClick={() => void onUpdateTone(responseTone === 'human' ? 'structured' : 'human')}
+              title="Toggle between natural humanized answers and structured interview templates"
+              className={`px-2 py-1 rounded-lg border text-[10px] font-medium transition-colors ${
+                responseTone === 'human'
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-200'
+                  : 'bg-indigo-500/15 border-indigo-400/35 text-indigo-700 dark:text-indigo-200'
+              }`}
+            >
+              {responseTone === 'human' ? 'Human' : 'Structured'}
+            </button>
+            <select
+              aria-label="Speech language"
+              value={voiceConfig.language}
+              onChange={(e) =>
+                void onUpdateVoiceConfig({ language: e.target.value as SpeechLanguage })
+              }
+              className="px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-950/60 border border-slate-900/15 dark:border-white/15 text-[10.5px] text-slate-800 dark:text-slate-100 shrink-0"
+            >
+              {SPEECH_LANGUAGES.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.id}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Audio level bar */}
@@ -278,6 +323,14 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
                         {Math.round(entry.confidence * 100)}%
                       </span>
                     )}
+                    {typeof entry.latencyMs === 'number' && (
+                      <span
+                        title={entry.sttProvider ? `Transcribed via ${entry.sttProvider}` : 'Transcription latency'}
+                        className="text-[9px] font-mono text-sky-600 dark:text-sky-300"
+                      >
+                        {entry.latencyMs}ms
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -371,11 +424,11 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
           {!activeResponse ? (
             <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 dark:text-slate-400 px-3 gap-1">
               <p className="text-[11.5px] font-medium text-slate-700 dark:text-slate-200">
-                Waiting for a question
+                Ask anything — normal or technical
               </p>
               <p className="text-[10.5px] leading-relaxed">
-                Speak into your microphone (supports English & Indian English accents) or type a
-                question below for instant structured answers.
+                Speak or type any normal everyday question, HR prompt, behavioral story, or
+                technical question. Toggle <strong>Human</strong> / <strong>Structured</strong> above anytime.
               </p>
             </div>
           ) : (
@@ -407,7 +460,7 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
             type="text"
             value={manualInput}
             onChange={(e) => setManualInput(e.target.value)}
-            placeholder="Or type a question / follow-up…"
+            placeholder="Ask any normal, HR, or technical question…"
             className="flex-1 px-2.5 py-1.5 rounded-lg bg-white/75 dark:bg-slate-950/55 border border-slate-900/15 dark:border-white/15 text-[11.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 select-text-safe"
           />
           <button
