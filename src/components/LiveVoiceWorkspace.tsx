@@ -17,6 +17,7 @@ import {
 import { QUESTION_CATEGORY_LABELS, SPEECH_LANGUAGES } from '@shared/constants';
 import type {
   AIConfig,
+  AIUsageSummary,
   ConversationTurn,
   ResponseTone,
   SpeechLanguage,
@@ -42,6 +43,7 @@ interface LiveVoiceWorkspaceProps {
   interimText: string;
   activeResponse: ActiveAIResponse | null;
   turns: ConversationTurn[];
+  usageSummary?: AIUsageSummary | null;
   voiceError: string | null;
   isSpeakingTTS: boolean;
   onToggleListening: () => void;
@@ -51,6 +53,7 @@ interface LiveVoiceWorkspaceProps {
   onCancelAI: () => void;
   onClearTranscripts: () => void;
   onClearContext: () => void;
+  onResetUsage?: () => void;
   onSpeak: (text: string) => void;
   onStopTTS: () => void;
   onOpenSettings: () => void;
@@ -89,6 +92,7 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
   interimText,
   activeResponse,
   turns,
+  usageSummary,
   voiceError,
   isSpeakingTTS,
   onToggleListening,
@@ -98,6 +102,7 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
   onCancelAI,
   onClearTranscripts,
   onClearContext,
+  onResetUsage,
   onSpeak,
   onStopTTS,
   onOpenSettings,
@@ -444,12 +449,61 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
                 <MarkdownLite content={activeResponse.answer} />
               ) : (
                 <span className="text-[11px] text-slate-400 animate-pulse-soft">
-                  Generating structured answer…
+                  Generating answer…
                 </span>
               )}
             </div>
           )}
         </div>
+
+        {/* Active Model & Token Usage Bar */}
+        {(activeResponse?.model || (usageSummary && usageSummary.sessionRequests > 0)) && (
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1 border-t border-slate-900/5 dark:border-white/5 bg-slate-900/[0.025] dark:bg-white/[0.025] text-[9.5px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0 truncate">
+              {activeResponse?.model && (
+                <span
+                  title="Active AI provider and model"
+                  className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 font-semibold truncate max-w-[175px]"
+                >
+                  {activeResponse.provider ? `${activeResponse.provider} · ` : ''}
+                  {activeResponse.model}
+                </span>
+              )}
+              {activeResponse?.usage && (
+                <span
+                  title={
+                    activeResponse.usage.estimated
+                      ? 'Estimated token usage (provider did not return exact counts)'
+                      : 'Exact token usage reported by provider'
+                  }
+                  className="text-emerald-700 dark:text-emerald-300 shrink-0"
+                >
+                  {activeResponse.usage.estimated ? '~' : ''}
+                  {activeResponse.usage.promptTokens}↑ {activeResponse.usage.completionTokens}↓ (
+                  {activeResponse.usage.totalTokens} tok)
+                </span>
+              )}
+            </div>
+
+            {usageSummary && usageSummary.sessionRequests > 0 && (
+              <div className="flex items-center gap-1 shrink-0">
+                <span title="Total tokens used this session">
+                  {usageSummary.sessionTotalTokens.toLocaleString()} tok · {usageSummary.sessionRequests} req
+                </span>
+                {onResetUsage && (
+                  <button
+                    type="button"
+                    onClick={onResetUsage}
+                    title="Reset session token counter"
+                    className="text-rose-500 hover:underline px-0.5"
+                  >
+                    reset
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Quick manual question input */}
         <form
@@ -520,8 +574,16 @@ export const LiveVoiceWorkspace: React.FC<LiveVoiceWorkspaceProps> = ({
                   key={turn.id}
                   className="text-[10.5px] px-2 py-1 rounded bg-slate-900/5 dark:bg-white/[0.04]"
                 >
-                  <div className="font-medium text-slate-800 dark:text-slate-100 truncate">
-                    {QUESTION_CATEGORY_LABELS[turn.category]}: {turn.question}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                      {QUESTION_CATEGORY_LABELS[turn.category]}: {turn.question}
+                    </div>
+                    {(turn.model || turn.usage) && (
+                      <span className="text-[9px] font-mono text-slate-400 shrink-0">
+                        {turn.model ? `${turn.model} · ` : ''}
+                        {turn.usage ? `${turn.usage.estimated ? '~' : ''}${turn.usage.totalTokens}t` : ''}
+                      </span>
+                    )}
                   </div>
                 </div>
               ))

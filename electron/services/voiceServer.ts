@@ -129,6 +129,7 @@ export class VoiceServer {
           clearTimeout(authTimeout);
           this.send(socket, { type: 'auth-ok' });
           this.send(socket, { type: 'context-updated', turns: this.turns });
+          this.send(socket, { type: 'usage-updated', usage: this.openai.getUsageSummary() });
           this.send(socket, {
             type: 'state',
             state: this.computeState(),
@@ -375,12 +376,17 @@ export class VoiceServer {
       isFollowUp,
       recentTurns: this.turns,
       includeDocuments: includeDocs,
+      onMeta: (provider, model) => {
+        if (this.activeAIRequestId === requestId) {
+          this.broadcast({ type: 'ai-meta', requestId, provider, model });
+        }
+      },
       onChunk: (content) => {
         if (this.activeAIRequestId === requestId) {
           this.broadcast({ type: 'ai-chunk', requestId, content });
         }
       },
-      onDone: (fullAnswer) => {
+      onDone: (fullAnswer, meta) => {
         if (this.activeAIRequestId !== requestId) return;
         this.activeAIRequestId = null;
         const turn: ConversationTurn = {
@@ -390,9 +396,20 @@ export class VoiceServer {
           answer: fullAnswer,
           timestamp: new Date().toISOString(),
           isFollowUp,
+          provider: meta.provider,
+          model: meta.model,
+          usage: meta.usage,
         };
         this.turns = [...this.turns, turn].slice(-12);
-        this.broadcast({ type: 'ai-done', requestId, turn });
+        this.broadcast({
+          type: 'ai-done',
+          requestId,
+          turn,
+          provider: meta.provider,
+          model: meta.model,
+          usage: meta.usage,
+        });
+        this.broadcast({ type: 'usage-updated', usage: this.openai.getUsageSummary() });
         this.broadcast({ type: 'context-updated', turns: this.turns });
         this.broadcastState(this.computeState());
       },

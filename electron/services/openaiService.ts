@@ -10,10 +10,12 @@ import type {
   AIAskRequest,
   AIConfig,
   AIStreamEvent,
+  AIUsageSummary,
   ConnectionTestResult,
   ConversationTurn,
   CustomAIProvider,
   QuestionCategory,
+  TokenUsage,
 } from '../../src/shared/types';
 import type { DocumentService } from './documentService';
 import type { StorageService } from './storageService';
@@ -118,10 +120,65 @@ export class OpenAIService {
   private readonly storage: StorageService;
   private readonly documents: DocumentService;
   private activeControllers = new Map<string, AbortController>();
+  private usageSummary: AIUsageSummary = {
+    sessionPromptTokens: 0,
+    sessionCompletionTokens: 0,
+    sessionTotalTokens: 0,
+    sessionRequests: 0,
+    byProviderModel: {},
+  };
 
   constructor(storage: StorageService, documents: DocumentService) {
     this.storage = storage;
     this.documents = documents;
+  }
+
+  public getUsageSummary(): AIUsageSummary {
+    return {
+      ...this.usageSummary,
+      byProviderModel: { ...this.usageSummary.byProviderModel },
+    };
+  }
+
+  public resetUsageSummary(): AIUsageSummary {
+    this.usageSummary = {
+      sessionPromptTokens: 0,
+      sessionCompletionTokens: 0,
+      sessionTotalTokens: 0,
+      sessionRequests: 0,
+      byProviderModel: {},
+    };
+    return this.getUsageSummary();
+  }
+
+  private recordUsage(provider: string, model: string, usage: TokenUsage): void {
+    const key = `${provider}::${model}`;
+    const existing = this.usageSummary.byProviderModel[key];
+    this.usageSummary = {
+      lastProvider: provider,
+      lastModel: model,
+      lastUsage: usage,
+      sessionPromptTokens: this.usageSummary.sessionPromptTokens + usage.promptTokens,
+      sessionCompletionTokens: this.usageSummary.sessionCompletionTokens + usage.completionTokens,
+      sessionTotalTokens: this.usageSummary.sessionTotalTokens + usage.totalTokens,
+      sessionRequests: this.usageSummary.sessionRequests + 1,
+      byProviderModel: {
+        ...this.usageSummary.byProviderModel,
+        [key]: {
+          provider,
+          model,
+          promptTokens: (existing?.promptTokens ?? 0) + usage.promptTokens,
+          completionTokens: (existing?.completionTokens ?? 0) + usage.completionTokens,
+          totalTokens: (existing?.totalTokens ?? 0) + usage.totalTokens,
+          requests: (existing?.requests ?? 0) + 1,
+        },
+      },
+    };
+  }
+
+  private estimateTokens(text: string): number {
+    if (!text) return 0;
+    return Math.max(1, Math.ceil(text.length / 4));
   }
 
   public abort(requestId?: string): void {
@@ -436,8 +493,17 @@ export class OpenAIService {
         content: m.content.slice(0, 3000),
       })),
       userPrompt: this.buildModuleUserPrompt(req),
+      onMeta: (provider, model) =>
+        emit({ requestId: req.requestId, type: 'meta', provider, model }),
       onChunk: (delta) => emit({ requestId: req.requestId, type: 'chunk', content: delta }),
-      onDone: () => emit({ requestId: req.requestId, type: 'done' }),
+      onDone: (meta) =>
+        emit({
+          requestId: req.requestId,
+          type: 'done',
+          provider: meta.provider,
+          model: meta.model,
+          usage: meta.usage,
+        }),
       onError: (code, error) => emit({ requestId: req.requestId, type: 'error', code, error }),
     });
   }
@@ -449,8 +515,9 @@ export class OpenAIService {
     isFollowUp: boolean;
     recentTurns: ConversationTurn[];
     includeDocuments: boolean;
+    onMeta?: (provider: string, model: string) => void;
     onChunk: (delta: string) => void;
-    onDone: (fullText: string) => void;
+    onDone: (fullText: string, meta: { provider: string; model: string; usage: TokenUsage }) => void;
     onError: (code: AIStreamEvent['code'], message: string) => void;
     onNotice?: (message: string) => void;
   }): Promise<void> {
@@ -486,11 +553,12 @@ export class OpenAIService {
       userPrompt: params.isFollowUp
         ? `Follow-up question from the conversation:\n${params.question}`
         : params.question,
+      onMeta: params.onMeta,
       onChunk: (delta) => {
         fullText += delta;
         params.onChunk(delta);
       },
-      onDone: () => params.onDone(fullText),
+      onDone: (meta) => params.onDone(fullText, meta),
       onError: params.onError,
       onFallback: (from, to) => {
         params.onNotice?.(`${from} hit limit/error — switched to ${to} automatically.`);
@@ -507,8 +575,9 @@ export class OpenAIService {
     systemPrompt: string;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     userPrompt: string;
+    onMeta?: (provider: string, model: string) => void;
     onChunk: (delta: string) => void;
-    onDone: () => void;
+    onDone: (meta: { provider: string; model: string; usage: TokenUsage }) => void;
     onError: (code: AIStreamEvent['code'], message: string) => void;
     onFallback?: (from: string, to: string) => void;
   }): Promise<void> {
@@ -550,6 +619,9 @@ export class OpenAIService {
         for (let idx = 0; idx < attempts.length; idx++) {
           const attempt = attempts[idx];
           let emittedAny = false;
+          let completionText = '';
+          let reportedUsage: TokenUsage | null = null;
+          options.onMeta?.(attempt.provider, attempt.model);
           try {
             if (attempt.protocol === 'gemini') {
               await this.streamGeminiNative({
@@ -562,7 +634,11 @@ export class OpenAIService {
                 signal: controller.signal,
                 onChunk: (delta) => {
                   emittedAny = true;
+                  completionText += delta;
                   options.onChunk(delta);
+                },
+                onUsage: (u) => {
+                  reportedUsage = u;
                 },
               });
             } else if (attempt.protocol === 'anthropic') {
@@ -577,7 +653,11 @@ export class OpenAIService {
                 signal: controller.signal,
                 onChunk: (delta) => {
                   emittedAny = true;
+                  completionText += delta;
                   options.onChunk(delta);
+                },
+                onUsage: (u) => {
+                  reportedUsage = u;
                 },
               });
             } else {
@@ -588,31 +668,85 @@ export class OpenAIService {
                 maxRetries: 0,
               });
 
-              const stream = await client.chat.completions.create(
-                {
-                  model: attempt.model,
-                  temperature: ai.temperature,
-                  stream: true,
-                  messages: [
-                    { role: 'system', content: options.systemPrompt },
-                    ...options.history,
-                    { role: 'user', content: options.userPrompt },
-                  ],
-                },
-                { signal: controller.signal }
-              );
+              const messages = [
+                { role: 'system' as const, content: options.systemPrompt },
+                ...options.history,
+                { role: 'user' as const, content: options.userPrompt },
+              ];
+
+              let stream;
+              try {
+                stream = await client.chat.completions.create(
+                  {
+                    model: attempt.model,
+                    temperature: ai.temperature,
+                    stream: true,
+                    stream_options: { include_usage: true },
+                    messages,
+                  },
+                  { signal: controller.signal }
+                );
+              } catch (optErr) {
+                const status = (optErr as { status?: number })?.status;
+                if (status === 400 && /stream_options|include_usage/i.test(String(optErr))) {
+                  stream = await client.chat.completions.create(
+                    {
+                      model: attempt.model,
+                      temperature: ai.temperature,
+                      stream: true,
+                      messages,
+                    },
+                    { signal: controller.signal }
+                  );
+                } else {
+                  throw optErr;
+                }
+              }
 
               for await (const chunk of stream) {
                 if (controller.signal.aborted) break;
                 const delta = chunk.choices[0]?.delta?.content;
                 if (delta) {
                   emittedAny = true;
+                  completionText += delta;
                   options.onChunk(delta);
+                }
+                if (chunk.usage) {
+                  const pt = chunk.usage.prompt_tokens ?? 0;
+                  const ct = chunk.usage.completion_tokens ?? 0;
+                  reportedUsage = {
+                    promptTokens: pt,
+                    completionTokens: ct,
+                    totalTokens: chunk.usage.total_tokens ?? pt + ct,
+                  };
                 }
               }
             }
 
-            if (!controller.signal.aborted) options.onDone();
+            if (!controller.signal.aborted) {
+              const promptChars =
+                options.systemPrompt +
+                options.history.map((h) => h.content).join('\n') +
+                options.userPrompt;
+              const finalUsage: TokenUsage =
+                reportedUsage ??
+                (() => {
+                  const estIn = this.estimateTokens(promptChars);
+                  const estOut = this.estimateTokens(completionText);
+                  return {
+                    promptTokens: estIn,
+                    completionTokens: estOut,
+                    totalTokens: estIn + estOut,
+                    estimated: true,
+                  };
+                })();
+              this.recordUsage(attempt.provider, attempt.model, finalUsage);
+              options.onDone({
+                provider: attempt.provider,
+                model: attempt.model,
+                usage: finalUsage,
+              });
+            }
             return;
           } catch (err) {
             if (controller.signal.aborted) {
@@ -746,6 +880,7 @@ export class OpenAIService {
     temperature: number;
     signal: AbortSignal;
     onChunk: (delta: string) => void;
+    onUsage?: (usage: TokenUsage) => void;
   }): Promise<void> {
     const endpoint = `${params.baseUrl.replace(/\/+$/, '')}/messages`;
     const res = await fetch(endpoint, {
@@ -774,6 +909,9 @@ export class OpenAIService {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let sawUsage = false;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -788,9 +926,20 @@ export class OpenAIService {
           const json = JSON.parse(payload) as {
             type?: string;
             delta?: { type?: string; text?: string };
+            message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+            usage?: { input_tokens?: number; output_tokens?: number };
             error?: { message?: string };
           };
           if (json.error?.message) throw new HttpStatusError(500, json.error.message);
+          if (json.type === 'message_start' && json.message?.usage) {
+            sawUsage = true;
+            inputTokens = json.message.usage.input_tokens ?? inputTokens;
+            outputTokens = json.message.usage.output_tokens ?? outputTokens;
+          }
+          if (json.type === 'message_delta' && json.usage) {
+            sawUsage = true;
+            outputTokens = json.usage.output_tokens ?? outputTokens;
+          }
           if (json.type === 'content_block_delta' && json.delta?.text) {
             params.onChunk(json.delta.text);
           }
@@ -798,6 +947,13 @@ export class OpenAIService {
           if (e instanceof HttpStatusError) throw e;
         }
       }
+    }
+    if (sawUsage) {
+      params.onUsage?.({
+        promptTokens: inputTokens,
+        completionTokens: outputTokens,
+        totalTokens: inputTokens + outputTokens,
+      });
     }
   }
 
@@ -840,6 +996,7 @@ export class OpenAIService {
     temperature: number;
     signal: AbortSignal;
     onChunk: (delta: string) => void;
+    onUsage?: (usage: TokenUsage) => void;
   }): Promise<void> {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       params.model
@@ -873,6 +1030,11 @@ export class OpenAIService {
         try {
           const json = JSON.parse(payload) as {
             candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            usageMetadata?: {
+              promptTokenCount?: number;
+              candidatesTokenCount?: number;
+              totalTokenCount?: number;
+            };
             error?: { code?: number; message?: string };
           };
           if (json.error?.message) {
@@ -880,6 +1042,15 @@ export class OpenAIService {
           }
           for (const part of json.candidates?.[0]?.content?.parts ?? []) {
             if (part.text) params.onChunk(part.text);
+          }
+          if (json.usageMetadata) {
+            const pt = json.usageMetadata.promptTokenCount ?? 0;
+            const ct = json.usageMetadata.candidatesTokenCount ?? 0;
+            params.onUsage?.({
+              promptTokens: pt,
+              completionTokens: ct,
+              totalTokens: json.usageMetadata.totalTokenCount ?? pt + ct,
+            });
           }
         } catch (parseErr) {
           if (parseErr instanceof HttpStatusError) throw parseErr;

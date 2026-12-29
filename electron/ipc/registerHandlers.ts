@@ -176,6 +176,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     openai.abort(requestId);
   });
 
+  ipcMain.handle('ai:get-usage', () => openai.getUsageSummary());
+  ipcMain.handle('ai:reset-usage', () => openai.resetUsageSummary());
+
   // Documents
   ipcMain.handle('documents:list', () => storage.getDocumentSummaries());
 

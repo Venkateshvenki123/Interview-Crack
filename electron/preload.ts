@@ -3,6 +3,7 @@ import type {
   AIAskRequest,
   AIConfig,
   AIStreamEvent,
+  AIUsageSummary,
   AppPreferences,
   ConnectionTestResult,
   CustomKeyHint,
@@ -48,6 +49,8 @@ export interface InterviewCompanionAPI {
   listGeminiModels: () => Promise<{ ok: boolean; models: string[]; error?: string }>;
   askAI: (req: AIAskRequest) => Promise<void>;
   abortAI: (requestId?: string) => Promise<void>;
+  getUsageSummary: () => Promise<AIUsageSummary>;
+  resetUsageSummary: () => Promise<AIUsageSummary>;
   onAIStreamEvent: (callback: (event: AIStreamEvent) => void) => () => void;
 
   listDocuments: () => Promise<DocumentSummary[]>;
@@ -98,6 +101,8 @@ const api: InterviewCompanionAPI = {
   listGeminiModels: () => ipcRenderer.invoke('ai:list-gemini-models'),
   askAI: (req) => ipcRenderer.invoke('ai:ask', req),
   abortAI: (requestId) => ipcRenderer.invoke('ai:abort', requestId),
+  getUsageSummary: () => ipcRenderer.invoke('ai:get-usage'),
+  resetUsageSummary: () => ipcRenderer.invoke('ai:reset-usage'),
   onAIStreamEvent: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, data: AIStreamEvent) => callback(data);
     ipcRenderer.on('ai:stream-event', listener);

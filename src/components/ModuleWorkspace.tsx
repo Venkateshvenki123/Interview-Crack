@@ -170,15 +170,29 @@ export const ModuleWorkspace: React.FC<ModuleWorkspaceProps> = ({
             }`}
           >
             <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                {msg.role === 'user'
-                  ? 'You'
-                  : msg.isTemplate
-                    ? 'Reference Guide (Offline)'
-                    : msg.error
-                      ? 'Error'
-                      : 'AI Coach'}
-              </span>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+                  {msg.role === 'user'
+                    ? 'You'
+                    : msg.isTemplate
+                      ? 'Reference Guide (Offline)'
+                      : msg.error
+                        ? 'Error'
+                        : 'AI Coach'}
+                </span>
+                {msg.role === 'assistant' && !msg.error && !msg.isTemplate && msg.model && (
+                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 truncate max-w-[165px]">
+                    {msg.provider ? `${msg.provider} · ` : ''}
+                    {msg.model}
+                  </span>
+                )}
+                {msg.role === 'assistant' && !msg.error && !msg.isTemplate && msg.usage && (
+                  <span className="text-[9px] font-mono text-emerald-700 dark:text-emerald-300 shrink-0">
+                    {msg.usage.estimated ? '~' : ''}
+                    {msg.usage.totalTokens} tok
+                  </span>
+                )}
+              </div>
               {msg.role === 'assistant' && msg.content && (
                 <button
                   type="button"

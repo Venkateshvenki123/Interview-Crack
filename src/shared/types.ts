@@ -198,6 +198,33 @@ export interface PrivateNote {
   pinned?: boolean;
 }
 
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimated?: boolean;
+}
+
+export interface ProviderModelUsage {
+  provider: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  requests: number;
+}
+
+export interface AIUsageSummary {
+  lastProvider?: string;
+  lastModel?: string;
+  lastUsage?: TokenUsage;
+  sessionPromptTokens: number;
+  sessionCompletionTokens: number;
+  sessionTotalTokens: number;
+  sessionRequests: number;
+  byProviderModel: Record<string, ProviderModelUsage>;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -207,6 +234,9 @@ export interface ChatMessage {
   createdAt: string;
   isTemplate?: boolean;
   error?: boolean;
+  provider?: string;
+  model?: string;
+  usage?: TokenUsage;
 }
 
 export interface AIAskRequest {
@@ -222,9 +252,12 @@ export interface AIAskRequest {
 
 export interface AIStreamEvent {
   requestId: string;
-  type: 'chunk' | 'done' | 'error';
+  type: 'meta' | 'chunk' | 'done' | 'error';
   content?: string;
   error?: string;
+  provider?: string;
+  model?: string;
+  usage?: TokenUsage;
   code?:
     | 'MISSING_KEY'
     | 'INVALID_KEY'
@@ -267,6 +300,9 @@ export interface ConversationTurn {
   answer: string;
   timestamp: string;
   isFollowUp?: boolean;
+  provider?: string;
+  model?: string;
+  usage?: TokenUsage;
 }
 
 export interface VoiceSessionInfo {
@@ -292,9 +328,11 @@ export type VoiceServerMessage =
   | { type: 'transcript'; entry: TranscriptEntry }
   | { type: 'question-detected'; entryId: string; question: string; category: QuestionCategory; isFollowUp: boolean }
   | { type: 'ai-start'; requestId: string; question: string; category: QuestionCategory; isFollowUp: boolean }
+  | { type: 'ai-meta'; requestId: string; provider: string; model: string }
   | { type: 'ai-chunk'; requestId: string; content: string }
-  | { type: 'ai-done'; requestId: string; turn: ConversationTurn }
+  | { type: 'ai-done'; requestId: string; turn: ConversationTurn; provider?: string; model?: string; usage?: TokenUsage }
   | { type: 'ai-error'; requestId?: string; error: string; code?: string }
+  | { type: 'usage-updated'; usage: AIUsageSummary }
   | { type: 'context-updated'; turns: ConversationTurn[] }
   | { type: 'transcripts-cleared' }
   | { type: 'notice'; message: string };

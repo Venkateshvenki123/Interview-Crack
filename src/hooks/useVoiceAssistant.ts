@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AIUsageSummary,
   ConversationTurn,
   QuestionCategory,
+  TokenUsage,
   TranscriptEntry,
   VoiceClientMessage,
   VoiceConfig,
@@ -18,6 +20,9 @@ export interface ActiveAIResponse {
   answer: string;
   streaming: boolean;
   error?: string;
+  provider?: string;
+  model?: string;
+  usage?: TokenUsage;
 }
 
 export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: string) => void) {
@@ -31,6 +36,7 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
   const [interimText, setInterimText] = useState('');
   const [activeResponse, setActiveResponse] = useState<ActiveAIResponse | null>(null);
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
+  const [usageSummary, setUsageSummary] = useState<AIUsageSummary | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isSpeakingTTS, setIsSpeakingTTS] = useState(false);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
@@ -162,6 +168,13 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
                 streaming: true,
               });
               break;
+            case 'ai-meta':
+              setActiveResponse((prev) =>
+                prev && prev.requestId === msg.requestId
+                  ? { ...prev, provider: msg.provider, model: msg.model }
+                  : prev
+              );
+              break;
             case 'ai-chunk':
               setActiveResponse((prev) =>
                 prev && prev.requestId === msg.requestId
@@ -172,12 +185,22 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
             case 'ai-done':
               setActiveResponse((prev) =>
                 prev && prev.requestId === msg.requestId
-                  ? { ...prev, streaming: false, answer: msg.turn.answer }
+                  ? {
+                      ...prev,
+                      streaming: false,
+                      answer: msg.turn.answer,
+                      provider: msg.provider ?? prev.provider,
+                      model: msg.model ?? prev.model,
+                      usage: msg.usage ?? prev.usage,
+                    }
                   : prev
               );
               if (voiceConfigRef.current.autoSpeakResponse && msg.turn.answer) {
                 speakText(msg.turn.answer);
               }
+              break;
+            case 'usage-updated':
+              setUsageSummary(msg.usage);
               break;
             case 'ai-error':
               setVoiceError(msg.error);
@@ -358,6 +381,7 @@ export function useVoiceAssistant(voiceConfig: VoiceConfig, onToast: (msg: strin
     interimText,
     activeResponse,
     turns,
+    usageSummary,
     voiceError,
     isSpeakingTTS,
     microphones,

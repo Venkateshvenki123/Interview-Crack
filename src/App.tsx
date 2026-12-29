@@ -12,6 +12,7 @@ import {
 import { DEFAULT_PREFERENCES } from '@shared/constants';
 import type {
   AIStreamEvent,
+  AIUsageSummary,
   AppPreferences,
   AssistantModule,
   ChatMessage,
@@ -43,6 +44,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('live');
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFERENCES);
   const [security, setSecurity] = useState<SecurityStatus | null>(null);
+  const [usageSummary, setUsageSummary] = useState<AIUsageSummary | null>(null);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [includeDocs, setIncludeDocs] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
@@ -73,6 +75,19 @@ export const App: React.FC = () => {
   }, []);
 
   const voice = useVoiceAssistant(prefs.voice, showToast);
+  const refreshUsage = useCallback(async () => {
+    setUsageSummary(await window.interviewAPI.getUsageSummary());
+  }, []);
+
+  const handleResetUsage = useCallback(async () => {
+    const reset = await window.interviewAPI.resetUsageSummary();
+    setUsageSummary(reset);
+    showToast('Token usage counter reset');
+  }, [showToast]);
+
+  useEffect(() => {
+    if (voice.usageSummary) setUsageSummary(voice.usageSummary);
+  }, [voice.usageSummary]);
 
   const refreshSecurity = useCallback(async () => {
     setSecurity(await window.interviewAPI.getSecurityStatus());
@@ -117,7 +132,14 @@ export const App: React.FC = () => {
       if (meta.kind === 'module' && meta.module && meta.assistantMsgId) {
         const targetModule = meta.module;
         const msgId = meta.assistantMsgId;
-        if (event.type === 'chunk' && event.content) {
+        if (event.type === 'meta') {
+          setHistories((prev) => ({
+            ...prev,
+            [targetModule]: prev[targetModule].map((m) =>
+              m.id === msgId ? { ...m, provider: event.provider, model: event.model } : m
+            ),
+          }));
+        } else if (event.type === 'chunk' && event.content) {
           setHistories((prev) => ({
             ...prev,
             [targetModule]: prev[targetModule].map((m) =>
@@ -125,6 +147,20 @@ export const App: React.FC = () => {
             ),
           }));
         } else if (event.type === 'done') {
+          setHistories((prev) => ({
+            ...prev,
+            [targetModule]: prev[targetModule].map((m) =>
+              m.id === msgId
+                ? {
+                    ...m,
+                    provider: event.provider ?? m.provider,
+                    model: event.model ?? m.model,
+                    usage: event.usage ?? m.usage,
+                  }
+                : m
+            ),
+          }));
+          void refreshUsage();
           setActiveRequestId(null);
           activeStreamMeta.current = null;
         } else if (event.type === 'error') {
@@ -149,6 +185,7 @@ export const App: React.FC = () => {
       } else if (meta.kind === 'practice-question') {
         if (event.type === 'chunk' && event.content) setPracticeQuestion((p) => p + event.content);
         else if (event.type === 'done' || event.type === 'error') {
+          if (event.type === 'done') void refreshUsage();
           if (event.type === 'error' && event.code !== 'ABORTED') setPracticeError(event.error || 'Failed');
           setActiveRequestId(null);
           setPracticeStreamingKind(null);
@@ -157,6 +194,7 @@ export const App: React.FC = () => {
       } else if (meta.kind === 'practice-feedback') {
         if (event.type === 'chunk' && event.content) setPracticeFeedback((p) => p + event.content);
         else if (event.type === 'done' || event.type === 'error') {
+          if (event.type === 'done') void refreshUsage();
           if (event.type === 'error' && event.code !== 'ABORTED') setPracticeError(event.error || 'Failed');
           setActiveRequestId(null);
           setPracticeStreamingKind(null);
@@ -166,7 +204,7 @@ export const App: React.FC = () => {
     });
 
     return () => offStream();
-  }, []);
+  }, [refreshUsage]);
 
   const handleUpdatePreferences = async (partial: Partial<AppPreferences>) => {
     const saved = await window.interviewAPI.updatePreferences(partial);
@@ -294,6 +332,7 @@ export const App: React.FC = () => {
             interimText={voice.interimText}
             activeResponse={voice.activeResponse}
             turns={voice.turns}
+            usageSummary={usageSummary}
             voiceError={voice.voiceError}
             isSpeakingTTS={voice.isSpeakingTTS}
             onToggleListening={voice.toggleListening}
@@ -307,6 +346,7 @@ export const App: React.FC = () => {
             onCancelAI={voice.cancelAI}
             onClearTranscripts={voice.clearTranscripts}
             onClearContext={voice.clearContext}
+            onResetUsage={() => void handleResetUsage()}
             onSpeak={voice.speakText}
             onStopTTS={voice.stopTTS}
             onOpenSettings={() => setActiveTab('settings')}
@@ -427,6 +467,8 @@ export const App: React.FC = () => {
           <PrivacyAndSettingsPanel
             preferences={prefs}
             security={security}
+            usageSummary={usageSummary}
+            onResetUsage={() => void handleResetUsage()}
             microphones={voice.microphones}
             onRefreshMicrophones={voice.refreshMicrophones}
             onUpdatePreferences={handleUpdatePreferences}

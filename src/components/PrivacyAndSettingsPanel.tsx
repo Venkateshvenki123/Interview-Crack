@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -22,6 +23,7 @@ import {
 } from '@shared/constants';
 import type {
   AIProvider,
+  AIUsageSummary,
   AppPreferences,
   ConnectionTestResult,
   DifficultyLevel,
@@ -38,6 +40,8 @@ import { CustomProvidersSection } from './CustomProvidersSection';
 interface PrivacyAndSettingsPanelProps {
   preferences: AppPreferences;
   security: SecurityStatus | null;
+  usageSummary?: AIUsageSummary | null;
+  onResetUsage?: () => void;
   microphones: MediaDeviceInfo[];
   onRefreshMicrophones: () => Promise<void>;
   onUpdatePreferences: (partial: Partial<AppPreferences>) => Promise<void>;
@@ -59,6 +63,8 @@ interface PrivacyAndSettingsPanelProps {
 export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = ({
   preferences,
   security,
+  usageSummary,
+  onResetUsage,
   microphones,
   onRefreshMicrophones,
   onUpdatePreferences,
@@ -720,6 +726,95 @@ export const PrivacyAndSettingsPanel: React.FC<PrivacyAndSettingsPanelProps> = (
                 ? `Connected to ${testResult.provider?.toUpperCase() || 'API'} (${testResult.model}, ${testResult.latencyMs} ms).`
                 : testResult.error}
             </span>
+          </div>
+        )}
+      </section>
+
+      {/* Model & Token Usage Tracker */}
+      <section className="rounded-xl p-3 bg-white/55 dark:bg-white/[0.045] border border-slate-900/10 dark:border-white/10 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+            <Activity className="w-4 h-4 text-emerald-500" />
+            Model &amp; Token Usage (Session)
+          </div>
+          {usageSummary && usageSummary.sessionRequests > 0 && onResetUsage && (
+            <button
+              type="button"
+              onClick={onResetUsage}
+              className="text-[10px] px-2 py-0.5 rounded border border-slate-400/30 hover:bg-rose-500/10 hover:text-rose-500"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+
+        {!usageSummary || usageSummary.sessionRequests === 0 ? (
+          <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+            No AI calls made in this session yet. Ask a question to see the active model and token counts.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            <div className="grid grid-cols-4 gap-1.5 text-center">
+              <div className="rounded-lg p-1.5 bg-slate-900/5 dark:bg-white/[0.04]">
+                <div className="text-[11px] font-bold font-mono text-slate-900 dark:text-white">
+                  {usageSummary.sessionRequests}
+                </div>
+                <div className="text-[9px] text-slate-500 dark:text-slate-400">Calls</div>
+              </div>
+              <div className="rounded-lg p-1.5 bg-slate-900/5 dark:bg-white/[0.04]">
+                <div className="text-[11px] font-bold font-mono text-sky-600 dark:text-sky-300">
+                  {usageSummary.sessionPromptTokens.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-slate-500 dark:text-slate-400">Input</div>
+              </div>
+              <div className="rounded-lg p-1.5 bg-slate-900/5 dark:bg-white/[0.04]">
+                <div className="text-[11px] font-bold font-mono text-indigo-600 dark:text-indigo-300">
+                  {usageSummary.sessionCompletionTokens.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-slate-500 dark:text-slate-400">Output</div>
+              </div>
+              <div className="rounded-lg p-1.5 bg-slate-900/5 dark:bg-white/[0.04]">
+                <div className="text-[11px] font-bold font-mono text-emerald-600 dark:text-emerald-300">
+                  {usageSummary.sessionTotalTokens.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-slate-500 dark:text-slate-400">Total</div>
+              </div>
+            </div>
+
+            {usageSummary.lastModel && (
+              <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                Last used:{' '}
+                <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-300">
+                  {usageSummary.lastProvider ? `${usageSummary.lastProvider} · ` : ''}
+                  {usageSummary.lastModel}
+                </span>
+                {usageSummary.lastUsage && (
+                  <span className="font-mono text-slate-500 dark:text-slate-400">
+                    {' '}
+                    ({usageSummary.lastUsage.estimated ? '~' : ''}
+                    {usageSummary.lastUsage.promptTokens}↑ / {usageSummary.lastUsage.completionTokens}↓)
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1">
+              {Object.values(usageSummary.byProviderModel)
+                .sort((a, b) => b.totalTokens - a.totalTokens)
+                .map((row) => (
+                  <div
+                    key={`${row.provider}::${row.model}`}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900/[0.03] dark:bg-white/[0.03] text-[10px] font-mono"
+                  >
+                    <span className="truncate text-slate-800 dark:text-slate-100">
+                      {row.provider} · {row.model}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                      {row.totalTokens.toLocaleString()} tok ({row.requests})
+                    </span>
+                  </div>
+                ))}
+            </div>
           </div>
         )}
       </section>

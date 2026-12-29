@@ -1,4 +1,4 @@
-# Interview Companion (v2.3.3 — Real-Time Voice & Multi-AI Interview Assistant)
+# Interview Companion (v2.4.0 — Real-Time Voice & Multi-AI Interview Assistant)
 
 A private, transparent floating desktop overlay built with **Electron, React, TypeScript, Tailwind CSS, Node.js, and WebSockets** featuring real-time microphone listening, question detection, Whisper/Web Speech transcription, and structured AI interview answers.
 
@@ -96,3 +96,4 @@ npm run dist:mac   # macOS DMG + ZIP (run on macOS)
 
 - [Architecture & Real-Time Pipeline](./docs/ARCHITECTURE.md)
 - [Privacy, Permissions & Compatibility](./docs/PRIVACY_AND_COMPATIBILITY.md)
+- [Setup, Run & AI API Guide (Word `.docx`)](./docs/Interview_Companion_Setup_and_API_Guide.docx)
